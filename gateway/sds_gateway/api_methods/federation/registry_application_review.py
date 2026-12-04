@@ -130,16 +130,21 @@ def approve_registry_application(
 
     application.save(update_fields=list(dict.fromkeys(update_fields)))
     message = f"Approved {application.fqdn} as site '{assigned_name}'."
-    warnings: tuple[str, ...] = ()
 
     publish = publish_registry_manifest()
-    warnings = publish.warnings
     if publish.ok:
-        message = f"{message} {publish.message}"
-    else:
-        message = f"{message} Registry publish failed: {publish.message}"
-
-    return ReviewResult(ok=True, message=message, warnings=warnings)
+        return ReviewResult(
+            ok=True,
+            message=f"{message} {publish.message}",
+            warnings=publish.warnings,
+        )
+    # Approval stands; publishing did not. Surface it as a warning, not as success
+    # text, so staff see it and retry with "Publish registry".
+    failed = (
+        f"Registry publish failed: {publish.message} "
+        'Fix the cause, then click "Publish registry".'
+    )
+    return ReviewResult(ok=True, message=message, warnings=(failed, *publish.warnings))
 
 
 def reject_registry_application(

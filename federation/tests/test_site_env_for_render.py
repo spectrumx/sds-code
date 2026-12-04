@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 FEDERATION_ROOT = Path(__file__).resolve().parents[1]
+COMMON_SH = FEDERATION_ROOT / "scripts" / "lib" / "common.sh"
 SITE_ENV_SH = FEDERATION_ROOT / "scripts" / "lib" / "site_env.sh"
 
 
@@ -24,6 +25,7 @@ def test_load_site_env_for_render_keeps_exported_site_name(tmp_path: Path) -> No
     script = f"""
 set -euo pipefail
 FEDERATION_ROOT="{tmp_path}"
+source "{COMMON_SH}"
 source "{SITE_ENV_SH}"
 export SDS_SITE_NAME=new-site
 export SDS_SITE_FQDN=new.example.edu
@@ -50,6 +52,7 @@ set -euo pipefail
 FEDERATION_ROOT="{FEDERATION_ROOT}"
 SDS_ENV_TYPE=production
 export FEDERATION_SYNC_SERVICE_URL=https://new-site.example.edu/sync
+source "{COMMON_SH}"
 source "{SITE_ENV_SH}"
 operator_sync_health_url
 """

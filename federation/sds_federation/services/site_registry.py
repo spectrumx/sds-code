@@ -17,6 +17,7 @@ from sds_federation.models import snapshot_runtime_peers
 from sds_federation.schemas.registry import REGISTRY_SCHEMA_VERSION
 from sds_federation.schemas.registry import RegistryManifest
 from sds_federation.schemas.registry import RegistrySite
+from sds_federation.schemas.registry import normalize_fqdn
 from sds_federation.services.bootstrap import sync_with_peer
 from sds_federation.services.registry_publish import read_published_manifest_bytes
 from sds_federation.services.registry_sign import MANIFEST_FILENAME
@@ -241,7 +242,8 @@ def manifest_lists_site(
 ) -> bool:
     if manifest is None:
         return False
-    return any(site.fqdn == config.site.fqdn for site in manifest.active_sites())
+    own = normalize_fqdn(config.site.fqdn)
+    return any(normalize_fqdn(site.fqdn) == own for site in manifest.active_sites())
 
 
 async def resolve_registry(
@@ -275,15 +277,6 @@ async def resolve_registry(
     return merge_peers(config, manifest), manifest
 
 
-async def resolve_peers(
-    http: httpx.AsyncClient,
-    config: FederationConfig,
-) -> list[PeerInfo]:
-    """Peer set for this cycle (see :func:`resolve_registry`)."""
-    peers, _manifest = await resolve_registry(http, config)
-    return peers
-
-
 async def apply_peers(
     config: FederationConfig, peers: list[PeerInfo]
 ) -> list[PeerInfo]:
@@ -298,13 +291,11 @@ async def connect_peers(
     config: FederationConfig,
     indexer: FederatedAssetIndexer,
     peers: list[PeerInfo],
-    state: PeerSyncState | None = None,
+    state: PeerSyncState,
 ) -> None:
     """Pull each peer's sync list, then announce ourselves; track what failed."""
     for peer in peers:
         ok = await sync_with_peer(http, peer, indexer, config)
-        if state is None:
-            continue
         if ok:
             state.pending.discard(peer.fqdn)
         else:
@@ -317,37 +308,22 @@ def _log_added(peers: list[PeerInfo]) -> None:
         logger.info("registry added peer {} ({})", peer.name, peer.fqdn)
 
 
-async def apply_published_manifest(
-    http: httpx.AsyncClient,
-    config: FederationConfig,
-    indexer: FederatedAssetIndexer,
-    payload: bytes,
-    state: PeerSyncState | None = None,
-) -> list[PeerInfo]:
-    """Publisher side: adopt the manifest this site just signed as its peer set.
-
-    The flagship has no consumer ``[registry]`` (it would poll itself), so without
-    this it never learns about sites it publishes. Signature checks are skipped:
-    the bytes come from our own signing step, not the network.
-    """
-    manifest = RegistryManifest.model_validate(json.loads(payload))
-    new_peers = await apply_peers(config, merge_peers(config, manifest))
-    _log_added(new_peers)
-    await connect_peers(http, config, indexer, new_peers, state)
-    return new_peers
-
-
-async def _refresh_once(
+async def refresh_peers_once(
     http: httpx.AsyncClient,
     config: FederationConfig,
     indexer: FederatedAssetIndexer,
     state: PeerSyncState,
-) -> None:
+) -> list[PeerInfo]:
+    """Re-resolve peers, sync new ones, retry failures; return the added peers.
+
+    Also run right after a publish, so the flagship joins the sites it just
+    published without waiting for the next refresh.
+    """
     try:
         peers, manifest = await resolve_registry(http, config)
     except RegistryTrustError as exc:
         logger.error("registry refresh rejected: {}", exc)
-        return
+        return []
     new_peers = await apply_peers(config, peers)
     _log_added(new_peers)
     current = {peer.fqdn for peer in peers}
@@ -367,6 +343,7 @@ async def _refresh_once(
     new_fqdns = {peer.fqdn for peer in new_peers}
     retry = [p for p in peers if p.fqdn in state.pending and p.fqdn not in new_fqdns]
     await connect_peers(http, config, indexer, [*new_peers, *retry], state)
+    return new_peers
 
 
 async def run_registry_refresh(
@@ -374,16 +351,15 @@ async def run_registry_refresh(
     config: FederationConfig,
     indexer: FederatedAssetIndexer,
     stop: asyncio.Event,
-    state: PeerSyncState | None = None,
+    state: PeerSyncState,
 ) -> None:
     """Every ``refresh_secs``: re-resolve peers, sync new ones, retry failures."""
     policy = config.registry
     if not policy.url and not policy.publish.enabled:
         return
-    state = state if state is not None else PeerSyncState()
     while not stop.is_set():
         with suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=policy.refresh_secs)
         if stop.is_set():
             return
-        await _refresh_once(http, config, indexer, state)
+        await refresh_peers_once(http, config, indexer, state)

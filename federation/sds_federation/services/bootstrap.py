@@ -393,36 +393,6 @@ async def bootstrap_local_site(
     return await bootstrap_gateway_exports(http, peer, indexer, event_at=event_at)
 
 
-async def bootstrap_all_peers(
-    config: FederationConfig,
-    http: httpx.AsyncClient,
-    indexer: FederatedAssetIndexer,
-    *,
-    event_at: datetime | None = None,
-    failed: set[str] | None = None,
-) -> int:
-    """Pull every runtime peer's sync list; add unreachable peers to ``failed``."""
-    total = 0
-    for peer in snapshot_runtime_peers(config):
-        logger.info(
-            "Bootstrapping peer {} from sync {}",
-            peer.name,
-            peer.sync_service_url,
-        )
-        try:
-            total += await bootstrap_peer_sync_list(
-                http,
-                peer,
-                indexer,
-                event_at=event_at,
-                raise_errors=failed is not None,
-            )
-        except httpx.HTTPError:
-            if failed is not None:
-                failed.add(peer.fqdn)
-    return total
-
-
 def peer_by_name(config: FederationConfig, site_name: str) -> PeerInfo | None:
     for peer in snapshot_runtime_peers(config):
         if site_name in (peer.name, peer.fqdn):
@@ -504,27 +474,21 @@ async def sync_with_peer(
     peer: PeerInfo,
     indexer: FederatedAssetIndexer,
     config: FederationConfig,
+    *,
+    event_at: datetime | None = None,
 ) -> bool:
     """Pull the peer's sync list, then site-hello; True only if both succeed."""
-    pulled = True
     try:
-        await bootstrap_peer_sync_list(http, peer, indexer, raise_errors=True)
+        count = await bootstrap_peer_sync_list(
+            http, peer, indexer, event_at=event_at, raise_errors=True
+        )
     except httpx.HTTPError:
         pulled = False
+    else:
+        pulled = True
+        logger.info("pulled {} document(s) from peer {}", count, peer.fqdn)
     greeted = await greet_peer(http, peer, config)
     return pulled and greeted
-
-
-async def register_with_peers(
-    http: httpx.AsyncClient,
-    config: FederationConfig,
-) -> set[str]:
-    """Site-hello every runtime peer; return FQDNs that did not accept it."""
-    return {
-        peer.fqdn
-        for peer in snapshot_runtime_peers(config)
-        if not await greet_peer(http, peer, config)
-    }
 
 
 async def run_bootstrap(
@@ -545,13 +509,9 @@ async def run_bootstrap(
     at = event_at or datetime.now(UTC)
     await ensure_local_export_api_key(http, str(config.gateway_api_base))
     local_count = await bootstrap_local_site(http, config, indexer, event_at=at)
-    failed: set[str] = set()
-    peer_count = await bootstrap_all_peers(
-        config, http, indexer, event_at=at, failed=failed
-    )
-    logger.info(
-        "Bootstrap indexed {} local and {} peer export document(s)",
-        local_count,
-        peer_count,
-    )
-    return failed | await register_with_peers(http, config)
+    logger.info("Bootstrap indexed {} local export document(s)", local_count)
+    return {
+        peer.fqdn
+        for peer in snapshot_runtime_peers(config)
+        if not await sync_with_peer(http, peer, indexer, config, event_at=at)
+    }

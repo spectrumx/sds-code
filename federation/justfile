@@ -74,7 +74,7 @@ pre-commit +args='':
     uv run --extra dev prek run ruff-format-federation --all-files {{ args }}
     uv run --extra dev prek run pyrefly-federation --all-files {{ args }}
 
-# dev PKI for mTLS experiments (see docs/mtls-certificates.md)
+# Dev certificates for mTLS experiments (written to certs/)
 [group('setup')]
 gen-certs +args='':
     ./scripts/bin/generate-dev-certs.sh all {{ args }}
@@ -97,7 +97,7 @@ verify-federation-live +args='':
 federation-init +args='':
     ./scripts/bin/federation-init.sh {{ args }}
 
-# Production / site onboarding wizard (see docs/onboarding-automation-plan.md)
+# Site setup wizard: config + start sync (see docs/federation-operator-runbook.md)
 [group('setup')]
 federation-onboard +args='':
     ./scripts/bin/onboard-site.sh {{ args }}

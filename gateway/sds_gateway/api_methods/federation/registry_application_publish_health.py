@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from http import HTTPStatus
+from typing import TYPE_CHECKING
 
 import requests
 from loguru import logger
 
-from sds_gateway.api_methods.models import RegistryApplication
+from sds_gateway.api_methods.federation.registry_application_helpers import (
+    resolve_service_urls,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from sds_gateway.api_methods.models import RegistryApplication
 
 _DEFAULT_TIMEOUT_SECS = 12.0
 
@@ -22,23 +30,15 @@ def sync_health_check_url(fqdn: str, sync_service_url: str) -> str:
     return f"{base}/health"
 
 
-def _resolve_sync_service_url(application: RegistryApplication) -> str:
-    sync_url = (application.sync_service_url or "").strip()
-    well_known = application.verified_well_known
-    if not sync_url and isinstance(well_known, dict):
-        value = well_known.get("sync_service_url")
-        if isinstance(value, str) and value.strip():
-            sync_url = value.strip()
-    return sync_url
-
-
-def applicant_sync_health_ok(url: str, *, timeout: float = _DEFAULT_TIMEOUT_SECS) -> bool:
+def applicant_sync_health_ok(
+    url: str, *, timeout: float = _DEFAULT_TIMEOUT_SECS
+) -> bool:
     try:
         response = requests.get(url, timeout=timeout)
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             return False
         data = response.json()
-    except (requests.RequestException, ValueError, TypeError) as exc:
+    except (requests.RequestException, ValueError) as exc:
         logger.debug("registry publish health: {} failed: {}", url, exc)
         return False
     return isinstance(data, dict) and data.get("status") == "ok"
@@ -56,7 +56,7 @@ def publish_health_warnings_for_applications(
         fqdn = (application.fqdn or "").strip()
         if not fqdn:
             continue
-        health_url = sync_health_check_url(fqdn, _resolve_sync_service_url(application))
+        health_url = sync_health_check_url(fqdn, resolve_service_urls(application)[1])
         if applicant_sync_health_ok(health_url):
             continue
         label = (application.site_name or fqdn).strip()

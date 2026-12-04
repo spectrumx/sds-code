@@ -10,7 +10,9 @@ from fastapi import FastAPI
 from sds_federation.models import FederationConfig
 from sds_federation.models import PeerInfo
 from sds_federation.models import SiteInfo
+from sds_federation.models import snapshot_runtime_peers
 from sds_federation.routes.webhooks import webhooks_router
+from sds_federation.services.bootstrap import greet_peer
 from sds_federation.services.fed_index import FederatedAssetIndexer
 
 from tests.support.gateway_export_mock import GatewayExportCatalog
@@ -214,3 +216,15 @@ def build_federation_mesh(
 
 async def close_mesh(mesh: FederationMesh) -> None:
     await mesh.http.aclose()
+
+
+async def register_with_peers(
+    http: httpx.AsyncClient,
+    config: FederationConfig,
+) -> set[str]:
+    """Site-hello every runtime peer, as sync does at startup; return refusals."""
+    return {
+        peer.fqdn
+        for peer in snapshot_runtime_peers(config)
+        if not await greet_peer(http, peer, config)
+    }

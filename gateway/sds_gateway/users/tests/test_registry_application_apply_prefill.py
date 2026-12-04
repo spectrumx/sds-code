@@ -7,10 +7,7 @@ from urllib.parse import parse_qs
 from urllib.parse import urlsplit
 
 import pytest
-from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
 from django.urls import reverse
-
-_FLAGSHIP_HTTP = {"HTTP_HOST": FEDERATION_FLAGSHIP_GATEWAY_FQDN}
 
 _PREFILL = {
     "fqdn": "sds.example.edu",
@@ -21,17 +18,14 @@ _PREFILL = {
 
 @pytest.mark.django_db
 def test_apply_url_redirect_keeps_prefill_and_drops_unknown_params(
-    client,
+    registry_client,
     user,
-    settings,
 ) -> None:
-    settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
-    client.force_login(user)
+    registry_client.force_login(user)
 
-    response = client.get(
+    response = registry_client.get(
         reverse("users:registry_application"),
         {**_PREFILL, "status": "approved"},
-        **_FLAGSHIP_HTTP,
     )
 
     assert response.status_code == HTTPStatus.FOUND
@@ -42,14 +36,14 @@ def test_apply_url_redirect_keeps_prefill_and_drops_unknown_params(
 
 
 @pytest.mark.django_db
-def test_list_apply_modal_form_uses_prefill_as_initial(client, user, settings) -> None:
-    settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
-    client.force_login(user)
+def test_list_apply_modal_form_uses_prefill_as_initial(
+    registry_client, user, settings
+) -> None:
+    registry_client.force_login(user)
 
-    response = client.get(
+    response = registry_client.get(
         reverse("users:registry_application_list"),
         {"new": "1", **_PREFILL},
-        **_FLAGSHIP_HTTP,
     )
 
     assert response.status_code == HTTPStatus.OK
@@ -61,13 +55,13 @@ def test_list_apply_modal_form_uses_prefill_as_initial(client, user, settings) -
 
 
 @pytest.mark.django_db
-def test_list_form_has_no_initial_without_prefill(client, user, settings) -> None:
-    settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
-    client.force_login(user)
+def test_list_form_has_no_initial_without_prefill(
+    registry_client, user, settings
+) -> None:
+    registry_client.force_login(user)
 
-    response = client.get(
+    response = registry_client.get(
         reverse("users:registry_application_list"),
-        **_FLAGSHIP_HTTP,
     )
 
     assert response.status_code == HTTPStatus.OK

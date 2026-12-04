@@ -2,14 +2,11 @@ from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
 from config.settings.utils import FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN
 from config.settings.utils import federation_registry_intake_active
 from config.settings.utils import is_flagship_gateway_http_host
-from config.settings.utils import normalize_gateway_http_host
 
 
-def test_normalize_gateway_http_host_strips_port() -> None:
-    assert (
-        normalize_gateway_http_host("SDS.CRC.ND.EDU:443")
-        == FEDERATION_FLAGSHIP_GATEWAY_FQDN
-    )
+def test_flagship_http_host_ignores_case_and_port() -> None:
+    assert is_flagship_gateway_http_host("SDS.CRC.ND.EDU:443")
+    assert not is_flagship_gateway_http_host("[::1]:8000")
 
 
 def test_flagship_http_host_only_on_mothership_name() -> None:

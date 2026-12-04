@@ -29,18 +29,18 @@ from sds_federation.models import snapshot_runtime_peers
 from sds_federation.routes.internal_registry import internal_registry_router
 from sds_federation.routes.well_known import well_known_router
 from sds_federation.schemas.webhooks import AssetTypeEnum
-from sds_federation.services.bootstrap import register_with_peers
 from sds_federation.services.fed_index import FederatedAssetIndexer
 from sds_federation.services.fed_index import doc_id
 from sds_federation.services.site_registry import PeerSyncState
 from sds_federation.services.site_registry import apply_peers
-from sds_federation.services.site_registry import resolve_peers
+from sds_federation.services.site_registry import resolve_registry
 from sds_federation.services.site_registry import run_registry_refresh
 from sds_federation.testing.sample_data import TEST_DATASET_UUID
 from sds_federation.testing.sample_data import sample_federated_dataset_doc
 
 from tests.support.federation_mesh import build_federation_mesh
 from tests.support.federation_mesh import close_mesh
+from tests.support.federation_mesh import register_with_peers
 from tests.test_registry_sign import write_ed25519_keypair
 
 if TYPE_CHECKING:
@@ -69,27 +69,8 @@ def _gateway_url(name: str) -> str:
     return f"http://{name}-gateway.test/api/v1"
 
 
-def _site_info(name: str, fqdn: str) -> SiteInfo:
-    return SiteInfo(
-        name=name,
-        fqdn=fqdn,
-        display_name=name.title(),
-        gateway_api_base=AnyHttpUrl(_gateway_url(name)),
-        sync_service_url=AnyHttpUrl(_sync_url(name)),
-    )
-
-
-def _peer_info(name: str, fqdn: str) -> PeerInfo:
-    return PeerInfo(
-        name=name,
-        fqdn=fqdn,
-        display_name=name.title(),
-        gateway_api_base=AnyHttpUrl(_gateway_url(name)),
-        sync_service_url=AnyHttpUrl(_sync_url(name)),
-    )
-
-
-def _registry_site_json(name: str, fqdn: str) -> dict:
+def _identity(name: str, fqdn: str) -> dict[str, str]:
+    """A site's name, FQDN and URLs: its own [site], a peer entry, a registry entry."""
     return {
         "name": name,
         "fqdn": fqdn,
@@ -102,7 +83,7 @@ def _registry_site_json(name: str, fqdn: str) -> dict:
 def _flagship_config(tmp_path: Path, signing_key: Path) -> FederationConfig:
     name, fqdn = FLAGSHIP
     return FederationConfig(
-        site=_site_info(name, fqdn),
+        site=SiteInfo(**_identity(name, fqdn)),
         gateway_api_base=_gateway_url(name),
         sync_service_url=_sync_url(name),
         peers=[],
@@ -124,10 +105,10 @@ def _consumer_config(
 ) -> FederationConfig:
     name, fqdn = site
     return FederationConfig(
-        site=_site_info(name, fqdn),
+        site=SiteInfo(**_identity(name, fqdn)),
         gateway_api_base=_gateway_url(name),
         sync_service_url=_sync_url(name),
-        peers=[_peer_info(*FLAGSHIP)],
+        peers=[PeerInfo(**_identity(*FLAGSHIP))],
         registry=RegistryPolicy(
             url=AnyHttpUrl(REGISTRY_URL),
             public_key_path=str(public_key),
@@ -156,6 +137,7 @@ async def lifecycle_mesh(
     flagship.app.state.config = flagship.config
     flagship.app.state.http = mesh.http
     flagship.app.state.fed_indexer = FederatedAssetIndexer(flagship.opensearch)
+    flagship.app.state.peer_sync = PeerSyncState(self_listed=True)
     flagship.app.include_router(well_known_router)
     flagship.app.include_router(internal_registry_router)
     try:
@@ -169,14 +151,15 @@ async def _publish(mesh: FederationMesh, *sites: tuple[str, str]) -> None:
     resp = await mesh.http.post(
         "http://crc-sync.test/internal/registry/publish",
         headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
-        json={"sites": [_registry_site_json(*site) for site in sites]},
+        json={"sites": [_identity(*site) for site in sites]},
     )
     resp.raise_for_status()
 
 
 async def _start_consumer(mesh: FederationMesh, site: SyncSite) -> None:
     """Same peer resolution as ``main.lifespan`` at sync start."""
-    await apply_peers(site.config, await resolve_peers(mesh.http, site.config))
+    peers, _ = await resolve_registry(mesh.http, site.config)
+    await apply_peers(site.config, peers)
 
 
 def _seed_dataset(site: SyncSite) -> None:
@@ -206,7 +189,7 @@ async def _refresh_until(
     stop = asyncio.Event()
     tasks = []
     for loop in loops:
-        site, state = loop if isinstance(loop, tuple) else (loop, None)
+        site, state = loop if isinstance(loop, tuple) else (loop, PeerSyncState())
         tasks.append(
             asyncio.create_task(
                 run_registry_refresh(
@@ -298,7 +281,7 @@ async def test_flagship_dry_run_publish_leaves_peers_unchanged(
         "http://crc-sync.test/internal/registry/publish",
         headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
         json={
-            "sites": [_registry_site_json(*NEWSITE)],
+            "sites": [_identity(*NEWSITE)],
             "dry_run": True,
         },
     )
@@ -312,7 +295,8 @@ async def _startup_peer_fqdns(mesh: FederationMesh, site: SyncSite) -> set[str]:
         update={"peers": list(site.config.static_peers)},
         deep=True,
     )
-    await apply_peers(restarted, await resolve_peers(mesh.http, restarted))
+    peers, _ = await resolve_registry(mesh.http, restarted)
+    await apply_peers(restarted, peers)
     return {peer.fqdn for peer in snapshot_runtime_peers(restarted)}
 
 

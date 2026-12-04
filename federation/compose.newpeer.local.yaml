@@ -43,9 +43,7 @@ services:
     networks: [newpeer-internal]
 
   sds-federation-newpeer-sync:
-    build:
-      context: ..
-      dockerfile: federation/Dockerfile
+    # Same image as crc's sync; the E2E builds it (skip with --no-build).
     image: sds-federation-local-sync
     container_name: sds-federation-newpeer-sync
     env_file:

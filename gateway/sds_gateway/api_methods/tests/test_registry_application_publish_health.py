@@ -6,7 +6,11 @@ import pytest
 
 from sds_gateway.api_methods.federation.registry_application_publish_health import (
     applicant_sync_health_ok,
+)
+from sds_gateway.api_methods.federation.registry_application_publish_health import (
     publish_health_warnings_for_applications,
+)
+from sds_gateway.api_methods.federation.registry_application_publish_health import (
     sync_health_check_url,
 )
 from sds_gateway.api_methods.models import RegistryApplication
@@ -26,7 +30,9 @@ def test_publish_health_warnings_disabled() -> None:
     assert publish_health_warnings_for_applications([app], enabled=False) == []
 
 
-def test_publish_health_warnings_when_probe_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_publish_health_warnings_when_probe_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(
         "sds_gateway.api_methods.federation.registry_application_publish_health."
         "applicant_sync_health_ok",
@@ -43,7 +49,9 @@ def test_publish_health_warnings_when_probe_fails(monkeypatch: pytest.MonkeyPatc
     assert "/sync/health" in warnings[0]
 
 
-def test_applicant_sync_health_ok_accepts_status_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_applicant_sync_health_ok_accepts_status_ok(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     response = MagicMock()
     response.status_code = 200
     response.json.return_value = {"status": "ok"}

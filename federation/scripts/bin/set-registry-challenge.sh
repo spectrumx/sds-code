@@ -93,7 +93,7 @@ fi
 echo "Updated ${ENV_FILE}"
 
 case "${ENV_FILE}" in
-*"\.env\.peer")
+*.env.peer)
 	echo ""
 	echo "Recreate peer sync:"
 	echo "  cd ${FEDERATION_ROOT}"

@@ -77,19 +77,18 @@ gateway_py() {
 		sed -n 's/^E2E //p'
 }
 
+_log_contains() {
+	docker logs "$1" 2>&1 | grep -qF -- "$2"
+}
+
 wait_for_log() {
 	local container=$1 pattern=$2 what=$3
-	local deadline=$((SECONDS + WAIT_SECS))
 	info "Waiting for ${what}"
-	while ((SECONDS < deadline)); do
-		if docker logs "${container}" 2>&1 | grep -qF -- "${pattern}"; then
-			info "ok: ${what}"
-			return 0
-		fi
-		sleep 2
-	done
-	docker logs --tail 40 "${container}" >&2 || true
-	die "timed out after ${WAIT_SECS}s waiting for ${what} (${container}: '${pattern}')"
+	if ! poll_until "${WAIT_SECS}" 2 _log_contains "${container}" "${pattern}"; then
+		docker logs --tail 40 "${container}" >&2 || true
+		die "timed out after ${WAIT_SECS}s waiting for ${what} (${container}: '${pattern}')"
+	fi
+	info "ok: ${what}"
 }
 
 PY_DELETE_APPS='
@@ -125,7 +124,7 @@ require_file "${FEDERATION_ROOT}/federation.toml"
 require_file "${FEDERATION_ROOT}/secrets/registry/sign.pem"
 grep -q '^\[registry.publish\]' federation.toml ||
 	die "federation.toml needs [registry.publish] enabled = true (crc is the registry publisher)"
-[[ "$(docker inspect -f '{{.State.Running}}' "${GATEWAY_APP}" 2>/dev/null)" == "true" ]] ||
+container_running "${GATEWAY_APP}" ||
 	die "${GATEWAY_APP} is not running; start the gateway local stack first"
 ensure_docker_network sds-network-local
 
@@ -152,7 +151,7 @@ sync_service_url = "http://${CRC_SYNC}:8000/sync"
 
 [registry]
 url = "http://${CRC_SYNC}:8000/.well-known/sds-registry"
-public_key_path = "/etc/sds/registry/sds-registry.pub.pem"
+public_key_path = "/etc/sds/registry/${REGISTRY_PUBKEY_FILENAME}"
 cache_dir = "/var/lib/sds/registry"
 refresh_secs = 5
 EOF
@@ -167,8 +166,8 @@ lab_compose up -d --force-recreate --no-deps "${CRC_SYNC}"
 wait_sync_operational "${CRC_URL}/sync/health" "crc sync"
 
 info "Fetching crc's registry verifying key"
-curl -fsS "${CRC_URL}/.well-known/sds-registry/sds-registry.pub.pem" \
-	-o "${LAB_DIR}/registry/sds-registry.pub.pem" ||
+curl -fsS "${CRC_URL}/.well-known/sds-registry/${REGISTRY_PUBKEY_FILENAME}" \
+	-o "${LAB_DIR}/registry/${REGISTRY_PUBKEY_FILENAME}" ||
 	die "could not fetch the registry public key from ${CRC_URL}"
 
 info "Removing any earlier ${NEWPEER_FQDN} application"

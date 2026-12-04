@@ -89,21 +89,16 @@ def guess_admin_console_env(*, is_debug: bool) -> str:
     return "production"
 
 
-def normalize_gateway_http_host(host: str | None) -> str:
-    """Lowercase HTTP Host value without port (Django ``request.get_host()``)."""
-    normalized = (host or "").strip().lower()
-    if normalized.startswith("[") and "]" in normalized:
-        return normalized.split("]", maxsplit=1)[0] + "]"
-    return normalized.split(":", maxsplit=1)[0]
-
-
 def is_flagship_gateway_http_host(
     host: str | None,
     *,
     allow_lab_hosts: bool = False,
 ) -> bool:
     """True when clients reached the gateway on a mothership HTTP hostname."""
-    normalized = normalize_gateway_http_host(host)
+    # Imported here: settings modules import this file before Django is set up.
+    from django.http.request import split_domain_port
+
+    normalized, _port = split_domain_port((host or "").strip())
     if normalized in _FEDERATION_REGISTRY_INTAKE_HTTP_HOSTS:
         return True
     return allow_lab_hosts and normalized == _FEDERATION_FLAGSHIP_LAB_HTTP_HOST
@@ -121,4 +116,15 @@ def federation_registry_intake_active(
     return is_flagship_gateway_http_host(
         http_host,
         allow_lab_hosts=allow_lab_hosts,
+    )
+
+
+def registry_intake_active_for_request(request) -> bool:
+    """``federation_registry_intake_active`` for this request and the settings."""
+    from django.conf import settings
+
+    return federation_registry_intake_active(
+        intake_enabled=getattr(settings, "FEDERATION_REGISTRY_INTAKE_ENABLED", False),
+        http_host=request.get_host(),
+        allow_lab_hosts=settings.DEBUG,
     )

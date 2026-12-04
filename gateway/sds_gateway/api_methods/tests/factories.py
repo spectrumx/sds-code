@@ -22,12 +22,16 @@ from factory import post_generation
 from factory.django import DjangoModelFactory
 from faker import Faker as FakerInstance
 
+from sds_gateway.api_methods.federation.registry_challenge import (
+    hash_registry_challenge_token,
+)
 from sds_gateway.api_methods.helpers.temporal_filtering import drf_rf_filename_from_ms
 from sds_gateway.api_methods.models import Capture
 from sds_gateway.api_methods.models import Dataset
 from sds_gateway.api_methods.models import File
 from sds_gateway.api_methods.models import ItemType
 from sds_gateway.api_methods.models import Keyword
+from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import UserSharePermission
 from sds_gateway.users.tests.factories import UserFactory
 
@@ -488,3 +492,15 @@ def create_file_with_minio_mock(
     """
     with MockMinIOContext(file_content):
         return FileFactory(**file_kwargs)
+
+
+class RegistryApplicationFactory(DjangoModelFactory):
+    """A federation registry application; its challenge token is ``"t"``."""
+
+    class Meta:
+        model = RegistryApplication
+
+    fqdn = "site.example.edu"
+    display_name = "Site"
+    contact = SubFactory(UserFactory)
+    challenge_token_hash = LazyFunction(lambda: hash_registry_challenge_token("t"))

@@ -15,14 +15,14 @@ from pydantic import BaseModel
 from pydantic import Field
 
 from sds_federation.schemas.registry import RegistrySite
+from sds_federation.schemas.registry import normalize_fqdn
 from sds_federation.services.registry_challenge import CHALLENGE_MISMATCH_MESSAGE
 from sds_federation.services.registry_challenge import challenge_matches
 from sds_federation.services.registry_publish import publish_manifest
-from sds_federation.services.registry_publish import read_published_manifest_bytes
 from sds_federation.services.registry_sign import RegistrySignError
 from sds_federation.services.registry_verify import RegistryVerifyFetchError
 from sds_federation.services.registry_verify import fetch_well_known_json
-from sds_federation.services.site_registry import apply_published_manifest
+from sds_federation.services.site_registry import refresh_peers_once
 
 
 def require_admin_token(request: Request) -> None:
@@ -97,9 +97,7 @@ async def verify(body: VerifyIn, request: Request) -> VerifyOut:
         return VerifyOut(ok=False, error=str(exc))
     if not challenge_matches(doc, body.challenge_hash):
         return VerifyOut(ok=False, error=CHALLENGE_MISMATCH_MESSAGE)
-    if str(doc.get("fqdn", "")).strip().lower().rstrip(
-        "."
-    ) != body.fqdn.strip().lower().rstrip("."):
+    if normalize_fqdn(str(doc.get("fqdn", ""))) != normalize_fqdn(body.fqdn):
         return VerifyOut(
             ok=False,
             error="fqdn in well-known JSON does not match this application.",
@@ -110,23 +108,9 @@ async def verify(body: VerifyIn, request: Request) -> VerifyOut:
 async def _adopt_published_manifest(request: Request) -> None:
     """Background: flagship joins the sites it just published (no manual peers)."""
     state = request.app.state
-    http = getattr(state, "http", None)
-    indexer = getattr(state, "fed_indexer", None)
-    if http is None or indexer is None:
-        logger.warning(
-            "registry publish: no http/indexer on app state; peers unchanged"
-        )
-        return
     try:
-        payload = await asyncio.to_thread(read_published_manifest_bytes, state.config)
-        if payload is None:
-            return
-        added = await apply_published_manifest(
-            http,
-            state.config,
-            indexer,
-            payload,
-            getattr(state, "peer_sync", None),
+        added = await refresh_peers_once(
+            state.http, state.config, state.fed_indexer, state.peer_sync
         )
     except Exception as exc:  # noqa: BLE001
         logger.error("registry publish: applying peers failed: {}", exc)

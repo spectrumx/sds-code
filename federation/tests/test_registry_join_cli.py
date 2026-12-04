@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -270,3 +271,34 @@ def test_federation_init_help_lists_steps() -> None:
     assert result.returncode == 0, result.stderr
     assert "--wait-only" in result.stdout
     assert "Verify domain" in result.stdout
+
+
+@pytest.mark.regression
+def test_join_registry_peer_prints_peer_instructions(tmp_path: Path) -> None:
+    # --peer writes <FEDERATION_ROOT>/.env.peer, so run from a throwaway copy.
+    root = tmp_path / "federation"
+    shutil.copytree(FEDERATION_ROOT / "scripts", root / "scripts")
+    (root / ".env.peer").write_text("", encoding="utf-8")
+    result = subprocess.run(  # noqa: S603
+        [
+            "/bin/bash",
+            str(root / "scripts" / "bin" / "federation-join-registry.sh"),
+            "--peer",
+        ],
+        cwd=root,
+        env=_env(
+            {
+                "FEDERATION_ROOT": str(root),
+                "FEDERATION_REGISTRY_CHALLENGE_TOKEN": TOKEN,
+                "FEDERATION_NONINTERACTIVE": "1",
+            }
+        ),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert TOKEN in (root / ".env.peer").read_text(encoding="utf-8")
+    assert "Recreate peer sync" in result.stdout
+    assert "--preflight --peer" in result.stdout

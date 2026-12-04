@@ -4,7 +4,6 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
-from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
 from django.contrib.messages import get_messages
 from django.test import override_settings
 from django.urls import reverse
@@ -12,10 +11,8 @@ from django.urls import reverse
 from sds_gateway.api_methods.federation.registry_challenge import (
     hash_registry_challenge_token,
 )
-from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
-
-_FLAGSHIP_HTTP = {"HTTP_HOST": FEDERATION_FLAGSHIP_GATEWAY_FQDN}
+from sds_gateway.api_methods.tests.factories import RegistryApplicationFactory
 
 
 @pytest.mark.django_db
@@ -24,15 +21,13 @@ _FLAGSHIP_HTTP = {"HTTP_HOST": FEDERATION_FLAGSHIP_GATEWAY_FQDN}
     FEDERATION_SYNC_INTERNAL_URL="http://sync.test:8000",
     FEDERATION_SYNC_ADMIN_TOKEN="admin-token",
 )
-def test_applicant_verify_domain(client, user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+def test_applicant_verify_domain(registry_client, user) -> None:
+    application = RegistryApplicationFactory(
         contact=user,
         challenge_token_hash=hash_registry_challenge_token("x"),
         status=RegistryApplicationStatus.PENDING_VERIFICATION.value,
     )
-    client.force_login(user)
+    registry_client.force_login(user)
     url = reverse(
         "users:registry_application_verify",
         kwargs={"pk": application.pk},
@@ -49,7 +44,7 @@ def test_applicant_verify_domain(client, user) -> None:
                 "sync_service_url": "https://site.example.edu/sync",
             },
         }
-        response = client.post(url, **_FLAGSHIP_HTTP)
+        response = registry_client.post(url)
     assert response.status_code == HTTPStatus.FOUND
     application.refresh_from_db()
     assert application.status == RegistryApplicationStatus.PENDING_APPROVAL.value

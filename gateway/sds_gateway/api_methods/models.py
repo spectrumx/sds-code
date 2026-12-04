@@ -1768,8 +1768,9 @@ class RegistryApplication(BaseModel):
     """
     Intake record for joining the SDS federation registry (signed sites.json).
 
-    Domain control is proven via challenge hash on the applicant well-known endpoint;
-    approval and manifest publication are separate steps.
+    The applicant proves control of the domain by serving the challenge token in
+    its well-known file. Staff approval then publishes the signed manifest in the
+    same step; "Publish registry" only re-publishes, for example after a failure.
     """
 
     fqdn = models.CharField(max_length=255, db_index=True)

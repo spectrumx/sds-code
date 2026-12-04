@@ -13,8 +13,8 @@ from sds_gateway.api_methods.federation.registry_challenge import (
     hash_registry_challenge_token,
 )
 from sds_gateway.api_methods.federation.sync_client import SyncUnavailableError
-from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
+from sds_gateway.api_methods.tests.factories import RegistryApplicationFactory
 
 _MANIFEST_SERIAL = 5
 
@@ -25,7 +25,7 @@ def test_publish_registry_manifest_marks_approved_published(user, settings) -> N
     settings.FEDERATION_SYNC_ADMIN_TOKEN = "test-sync-admin-token"  # noqa: S105
     cache.clear()
 
-    published = RegistryApplication.objects.create(
+    published = RegistryApplicationFactory(
         fqdn="old.example.edu",
         display_name="Old",
         contact=user,
@@ -36,7 +36,7 @@ def test_publish_registry_manifest_marks_approved_published(user, settings) -> N
         status=RegistryApplicationStatus.PUBLISHED.value,
         published_manifest_serial=2,
     )
-    approved = RegistryApplication.objects.create(
+    approved = RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,
@@ -90,7 +90,7 @@ def test_publish_registry_manifest_includes_health_warnings(user, settings) -> N
     settings.FEDERATION_SYNC_ADMIN_TOKEN = "test-sync-admin-token"  # noqa: S105
     cache.clear()
 
-    RegistryApplication.objects.create(
+    RegistryApplicationFactory(
         fqdn="old.example.edu",
         display_name="Old",
         contact=user,
@@ -101,7 +101,7 @@ def test_publish_registry_manifest_includes_health_warnings(user, settings) -> N
         status=RegistryApplicationStatus.PUBLISHED.value,
         published_manifest_serial=2,
     )
-    RegistryApplication.objects.create(
+    RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,
@@ -164,7 +164,7 @@ def test_publish_registry_manifest_skips_pending(user) -> None:
 
 @pytest.mark.django_db
 def test_publish_registry_manifest_sync_unavailable(user) -> None:
-    RegistryApplication.objects.create(
+    RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,

@@ -98,11 +98,8 @@ export FEDERATION_REGISTRY_CHALLENGE_TOKEN
 
 "${SET_CHALLENGE}" "${TARGET_ARGS[@]}"
 
-case "${CHALLENGE_ENV}" in
-*"site.env") PREFLIGHT_HINT="--site-env" ;;
-*"\.env\.peer") PREFLIGHT_HINT="--peer" ;;
-*) PREFLIGHT_HINT="--env-file ${CHALLENGE_ENV}" ;;
-esac
+# Preflight takes the same target flag this run was given.
+PREFLIGHT_HINT="${TARGET_ARGS[*]}"
 
 if [[ "${RECREATE}" == "1" && "${PREFLIGHT_HINT}" == "--site-env" ]]; then
 	# shellcheck source=../lib/bootstrap.sh

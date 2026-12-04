@@ -22,28 +22,7 @@ record_fail() {
 }
 
 toml_site_value() {
-	local key=$1 line
-	line="$(grep -E "^${key}[[:space:]]*=" "${FEDERATION_TOML}" 2>/dev/null | head -1)" || true
-	[[ -n "${line}" ]] || return 0
-	sed -E 's/^[^=]+=[[:space:]]*"([^"]*)".*/\1/' <<<"${line}"
-}
-
-strip_env_file_rhs() {
-	local raw=$1
-	if [[ "${raw}" == \"*\" && "${raw}" == *\" ]]; then
-		raw="${raw:1:${#raw}-2}"
-		raw="${raw//\\\"/\"}"
-		raw="${raw//\\\\/\\}"
-	fi
-	printf '%s\n' "${raw}"
-}
-
-env_value() {
-	local file=$1 key=$2 line raw
-	line="$(grep -E "^${key}=" "${file}" 2>/dev/null | tail -1)" || return 0
-	[[ -n "${line}" ]] || return 0
-	raw="${line#*=}"
-	strip_env_file_rhs "${raw}"
+	toml_table_value "${FEDERATION_TOML}" site "$1"
 }
 
 normalize_fqdn() {
@@ -102,7 +81,7 @@ check_db_token() {
 		return 0
 	fi
 	container="$(gateway_app_container)"
-	if ! docker ps --format '{{.Names}}' | grep -qx "${container}"; then
+	if ! container_running "${container}"; then
 		info "Skipping DB token check (${container} not running)"
 		return 0
 	fi
@@ -170,23 +149,12 @@ check_sync_url() {
 }
 
 registry_publish_enabled() {
-	local flag
-	flag="$(env_value "${SITE_ENV}" FEDERATION_REGISTRY_PUBLISH_ENABLED)"
-	case "${flag}" in
-	true | 1 | yes | TRUE) printf 'true\n'; return 0 ;;
-	esac
-	if awk '/^\[registry\.publish\]/{found=1; next} /^\[/{found=0} found && /^enabled[[:space:]]*=[[:space:]]*true/{print "true"; exit}' \
-		"${FEDERATION_TOML}" 2>/dev/null | grep -qx true; then
+	if is_true "$(env_value "${SITE_ENV}" FEDERATION_REGISTRY_PUBLISH_ENABLED)" ||
+		is_true "$(toml_table_value "${FEDERATION_TOML}" registry.publish enabled)"; then
 		printf 'true\n'
-		return 0
+	else
+		printf 'false\n'
 	fi
-	printf 'false\n'
-}
-
-toml_registry_signing_key_path() {
-	awk '/^\[registry\.publish\]/{found=1; next} /^\[/{found=0} found && /^signing_key_path/{
-		sub(/^[^=]+=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
-	}' "${FEDERATION_TOML}" 2>/dev/null
 }
 
 sync_container_name() {
@@ -204,7 +172,7 @@ check_registry() {
 	publish_enabled="$(registry_publish_enabled)"
 
 	if [[ "${publish_enabled}" == "true" ]]; then
-		signing_path="$(toml_registry_signing_key_path)"
+		signing_path="$(toml_table_value "${FEDERATION_TOML}" registry.publish signing_key_path)"
 		if [[ -z "${signing_path}" ]]; then
 			signing_path="/etc/sds/secrets/registry/sign.pem"
 		fi
@@ -212,7 +180,7 @@ check_registry() {
 		if [[ ! -r "${host_path}" ]]; then
 			record_fail "registry publish enabled but ${host_path} is not readable on the host"
 		fi
-		if docker ps --format '{{.Names}}' | grep -qx "${sync_container}"; then
+		if container_running "${sync_container}"; then
 			if ! docker exec "${sync_container}" test -r "${signing_path}" 2>/dev/null; then
 				record_fail "signing key not readable in ${sync_container} at ${signing_path}"
 			fi
@@ -221,7 +189,7 @@ check_registry() {
 		fi
 	fi
 
-	if docker ps --format '{{.Names}}' | grep -qx "${sync_container}"; then
+	if container_running "${sync_container}"; then
 		if ! docker exec "${sync_container}" uv run python -c "
 import sys, httpx
 r = httpx.get('http://127.0.0.1:8000/.well-known/sds-federation.json', timeout=8)
@@ -242,15 +210,14 @@ sys.exit(0 if r.status_code == 200 else 1)
 		fi
 	fi
 
-	local env_fp pub_path computed_fp
+	local env_fp computed_fp
 	env_fp="$(env_value "${SITE_ENV}" FEDERATION_REGISTRY_PUBKEY_FINGERPRINT)"
 	if [[ -z "${env_fp}" ]]; then
 		env_fp="$(env_value "${SHARED_ENV}" FEDERATION_REGISTRY_PUBKEY_FINGERPRINT)"
 	fi
-	pub_path="/etc/sds/certs/sds-registry.pub.pem"
-	if [[ -n "${env_fp}" && -r "${FEDERATION_ROOT}/certs/sds-registry.pub.pem" ]]; then
-		if docker ps --format '{{.Names}}' | grep -qx "${sync_container}"; then
-			computed_fp="$(docker exec "${sync_container}" uv run sds-federation-registry fingerprint --public-key-path "${pub_path}" 2>/dev/null || true)"
+	if [[ -n "${env_fp}" && -r "${FEDERATION_ROOT}/certs/${REGISTRY_PUBKEY_FILENAME}" ]]; then
+		if container_running "${sync_container}"; then
+			computed_fp="$(docker exec "${sync_container}" uv run sds-federation-registry fingerprint --public-key-path "${REGISTRY_PUBKEY_CONTAINER_PATH}" 2>/dev/null || true)"
 			if [[ -n "${computed_fp}" && "${computed_fp}" != "${env_fp}" ]]; then
 				record_fail "FEDERATION_REGISTRY_PUBKEY_FINGERPRINT mismatch (env ${env_fp} vs ${computed_fp})"
 			fi
@@ -276,7 +243,7 @@ check_doc_site() {
 	# Optional live OpenSearch probe when federation sync container is up.
 	local sync_container
 	sync_container="$("${ENV_SELECTION}" sync_container)"
-	if ! docker ps --format '{{.Names}}' | grep -qx "${sync_container}"; then
+	if ! container_running "${sync_container}"; then
 		return 0
 	fi
 	info "check_doc_site: live OpenSearch scan not implemented (set FEDERATION_DOCTOR_SKIP_OPENSEARCH=0 to enable later)"
@@ -322,7 +289,7 @@ check_public_endpoints() {
 		info "Skipping public endpoint check (non-production)"
 		return 0
 	fi
-	local fqdn expected body health status wk_fqdn
+	local fqdn expected body health wk_fqdn
 	fqdn="$(toml_site_value fqdn)"
 	[[ -n "${fqdn}" ]] || return 0
 	expected="$(normalize_fqdn "${fqdn}")"
@@ -361,7 +328,7 @@ fetch_well_known_json_for_challenge() {
 	fqdn="$(normalize_fqdn "${fqdn}")"
 	[[ -n "${fqdn}" ]] || return 1
 	sync_container="$(sync_container_name)"
-	if docker ps --format '{{.Names}}' | grep -qx "${sync_container}"; then
+	if container_running "${sync_container}"; then
 		body="$(docker exec "${sync_container}" uv run python -c "
 import httpx
 r = httpx.get('http://127.0.0.1:8000/.well-known/sds-federation.json', timeout=12)
@@ -428,13 +395,9 @@ check_registry_apply_ready() {
 	fi
 	registry_url="$(env_value "${SITE_ENV}" FEDERATION_REGISTRY_URL)"
 	if [[ -z "${registry_url}" ]] && [[ -f "${FEDERATION_TOML}" ]]; then
-		registry_url="$(awk '
-/^\[registry\]/{found=1; next} /^\[/{found=0}
-found && /^url[[:space:]]*=/{
-	sub(/^[^=]+=[[:space:]]*"/,""); sub(/".*$/,""); print; exit
-}' "${FEDERATION_TOML}" 2>/dev/null)"
+		registry_url="$(toml_table_value "${FEDERATION_TOML}" registry url)"
 	fi
-	local pubkey_host="${FEDERATION_DOCTOR_REGISTRY_PUBKEY_HOST:-${FEDERATION_ROOT}/certs/sds-registry.pub.pem}"
+	local pubkey_host="${FEDERATION_DOCTOR_REGISTRY_PUBKEY_HOST:-${FEDERATION_ROOT}/certs/${REGISTRY_PUBKEY_FILENAME}}"
 	if [[ -n "${registry_url}" ]] && [[ ! -r "${pubkey_host}" ]]; then
 		if [[ "${FEDERATION_REGISTRY_SKIP_PUBKEY_FETCH:-0}" != "1" ]]; then
 			export FEDERATION_REGISTRY_URL="${registry_url}"

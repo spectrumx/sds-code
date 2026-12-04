@@ -139,6 +139,16 @@ _APPLY_PREFILL_FIELDS = ("fqdn", "display_name", "proposed_site_name")
 _APPLY_PREFILL_MAX_LENGTH = 255
 
 
+def _flash_result(request: HttpRequest, result: Any) -> None:
+    """Show a service result: its message as success or error, then any warnings."""
+    if result.ok:
+        messages.success(request, result.message)
+    else:
+        messages.error(request, result.message)
+    for warning in getattr(result, "warnings", ()):
+        messages.warning(request, warning)
+
+
 def _apply_prefill_from_query(request: HttpRequest) -> dict[str, str]:
     """Allow-listed, length-capped initial values (unvalidated until POST)."""
     initial: dict[str, str] = {}
@@ -223,11 +233,7 @@ class RegistryApplicationReissueChallengeView(
         result = reissue_registry_challenge(application)
         if result.ok and result.raw_token:
             stash_challenge_token_for_display(request, application, result.raw_token)
-            messages.success(request, result.message)
-        elif result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -242,10 +248,9 @@ class RegistryApplicationWithdrawView(
             messages.error(request, "Only the applicant can withdraw this application.")
             return redirect("users:registry_application_detail", pk=application.pk)
         result = withdraw_registry_application(application)
+        _flash_result(request, result)
         if result.ok:
-            messages.success(request, result.message)
             return redirect("users:registry_application_list")
-        messages.error(request, result.message)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -267,10 +272,7 @@ class RegistryApplicationVerifyView(
             messages.error(request, "Only the applicant can run domain verification.")
             return redirect("users:registry_application_detail", pk=application.pk)
         result = verify_registry_application(application)
-        if result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -338,12 +340,7 @@ class RegistryApplicationApproveView(
             ca_cert_file=ca_cert_file,
             client_cert_fingerprints=fingerprints,
         )
-        if result.ok:
-            messages.success(request, result.message)
-            for warning in result.warnings:
-                messages.warning(request, warning)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -358,14 +355,7 @@ class RegistryApplicationPublishManifestView(
     def post(self, request: HttpRequest) -> HttpResponse:
         dry_run = request.POST.get("dry_run") == "1"
         result = publish_registry_manifest(dry_run=dry_run)
-        if result.ok:
-            messages.success(request, result.message)
-            for warning in result.warnings:
-                messages.warning(request, warning)
-        else:
-            messages.error(request, result.message)
-            for warning in result.warnings:
-                messages.warning(request, warning)
+        _flash_result(request, result)
         return redirect("users:registry_application_list")
 
 
@@ -385,10 +375,7 @@ class RegistryApplicationRejectView(
             request.user,
             reason=reason,
         )
-        if result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 

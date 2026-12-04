@@ -9,6 +9,12 @@ from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
+from sds_gateway.api_methods.federation.registry_application_applicant_notify import (
+    schedule_registry_application_applicant_notify,
+)
+from sds_gateway.api_methods.federation.registry_application_publish_health import (
+    publish_health_warnings_for_applications,
+)
 from sds_gateway.api_methods.federation.registry_manifest import ManifestBuildError
 from sds_gateway.api_methods.federation.registry_manifest import (
     build_manifest_site_list,
@@ -16,12 +22,6 @@ from sds_gateway.api_methods.federation.registry_manifest import (
 from sds_gateway.api_methods.federation.registry_manifest import manifest_min_serial
 from sds_gateway.api_methods.federation.registry_manifest import (
     manifest_peer_site_names,
-)
-from sds_gateway.api_methods.federation.registry_application_applicant_notify import (
-    schedule_registry_application_applicant_notify,
-)
-from sds_gateway.api_methods.federation.registry_application_publish_health import (
-    publish_health_warnings_for_applications,
 )
 from sds_gateway.api_methods.federation.sync_client import FederationSyncClient
 from sds_gateway.api_methods.federation.sync_client import SyncUnavailableError
@@ -118,12 +118,14 @@ def publish_registry_manifest(*, dry_run: bool = False) -> StaffOpResult:  # noq
             ),
         )
 
+    # Approved but not yet published: health-checked now, notified once published.
+    approved = RegistryApplication.objects.filter(
+        site_name__in=peer_names,
+        status=RegistryApplicationStatus.APPROVED.value,
+    )
     publish_health_warnings = tuple(
         publish_health_warnings_for_applications(
-            RegistryApplication.objects.filter(
-                site_name__in=peer_names,
-                status=RegistryApplicationStatus.APPROVED.value,
-            ),
+            approved,
             enabled=bool(
                 getattr(settings, "FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH", False)
             ),
@@ -150,13 +152,9 @@ def publish_registry_manifest(*, dry_run: bool = False) -> StaffOpResult:  # noq
         )
 
     now = timezone.now()
-    newly_published_pks = list(
-        RegistryApplication.objects.filter(
-            site_name__in=peer_names,
-            status=RegistryApplicationStatus.APPROVED.value,
-        ).values_list("pk", flat=True)
-    )
     with transaction.atomic():
+        # Read inside the transaction so the rows notified are the rows updated.
+        newly_published_pks = list(approved.values_list("pk", flat=True))
         updated = RegistryApplication.objects.filter(site_name__in=peer_names).update(
             status=RegistryApplicationStatus.PUBLISHED.value,
             published_manifest_serial=serial,

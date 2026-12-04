@@ -11,7 +11,9 @@ from fastapi.responses import Response
 
 from sds_federation.services.registry_publish import read_published_manifest_bytes
 from sds_federation.services.registry_publish import read_published_signature_bytes
-from sds_federation.services.registry_sign import REGISTRY_VERIFYING_PUBKEY_WELL_KNOWN_NAME
+from sds_federation.services.registry_sign import (
+    REGISTRY_VERIFYING_PUBKEY_WELL_KNOWN_NAME,
+)
 from sds_federation.services.registry_sign import RegistrySignError
 from sds_federation.services.registry_sign import read_verifying_public_key_pem_bytes
 from sds_federation.services.well_known import WELL_KNOWN_SDS_FEDERATION_PATH

@@ -4,10 +4,6 @@
 # token_urlsafe(32) from the gateway: base64url, no padding.
 REGISTRY_CHALLENGE_TOKEN_PATTERN='^[A-Za-z0-9_-]{20,128}$'
 
-is_noninteractive() {
-	[[ "${FEDERATION_NONINTERACTIVE:-0}" == "1" ]]
-}
-
 valid_registry_challenge_token() {
 	[[ "$1" =~ ${REGISTRY_CHALLENGE_TOKEN_PATTERN} ]]
 }
@@ -101,21 +97,19 @@ sys.exit(1)
 }
 
 # Poll <registry>/sites.json until FQDN appears. Default: up to 24h, every 60s.
+_registry_lists_fqdn() {
+	curl -fsS --max-time 10 "$1" 2>/dev/null | manifest_lists_fqdn "$2"
+}
+
 wait_until_published() {
 	local registry_url=$1 fqdn=$2
 	local wait_secs=${FEDERATION_INIT_WAIT_SECS:-86400}
-	local poll_secs=${FEDERATION_INIT_WAIT_POLL_SECS:-60}
-	local deadline=$((SECONDS + wait_secs))
 	local sites_url="${registry_url%/}/sites.json"
 	info "Waiting for ${fqdn} to appear in ${sites_url} (Ctrl-C to stop; safe to re-run with --wait)"
-	while ((SECONDS < deadline)); do
-		if curl -fsS --max-time 10 "${sites_url}" 2>/dev/null | manifest_lists_fqdn "${fqdn}"; then
-			info "${fqdn} is published in the federation registry"
-			return 0
-		fi
-		sleep "${poll_secs}"
-	done
-	die "${fqdn} not published after ${wait_secs}s (still awaiting approval?)"
+	poll_until "${wait_secs}" "${FEDERATION_INIT_WAIT_POLL_SECS:-60}" \
+		_registry_lists_fqdn "${sites_url}" "${fqdn}" ||
+		die "${fqdn} not published after ${wait_secs}s (still awaiting approval?)"
+	info "${fqdn} is published in the federation registry"
 }
 
 # Recreate the sync container so it picks up env changes, then wait for health.

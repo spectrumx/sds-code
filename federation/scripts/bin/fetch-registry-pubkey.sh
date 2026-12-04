@@ -7,37 +7,13 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/common.sh"
 # shellcheck source=lib/site_env.sh
 source "${FEDERATION_ROOT}/scripts/lib/site_env.sh"
 
-REGISTRY_PUBKEY_FILENAME="sds-registry.pub.pem"
-
-registry_pubkey_dest() {
-	printf '%s/certs/%s\n' "${FEDERATION_ROOT}" "${REGISTRY_PUBKEY_FILENAME}"
-}
-
-registry_pubkey_url() {
-	local base=${1%/}
-	printf '%s/%s\n' "${base}" "${REGISTRY_PUBKEY_FILENAME}"
-}
-
-fingerprint_from_site_env() {
-	local file line raw
-	file="$(site_env_path)"
-	[[ -f "${file}" ]] || return 0
-	line="$(grep -E '^FEDERATION_REGISTRY_PUBKEY_FINGERPRINT=' "${file}" 2>/dev/null | tail -1)" || return 0
-	[[ -n "${line}" ]] || return 0
-	raw="${line#*=}"
-	if [[ "${raw}" == \"*\" && "${raw}" == *\" ]]; then
-		raw="${raw:1:${#raw}-2}"
-	fi
-	printf '%s\n' "${raw}"
-}
-
 main() {
 	local dest url tmp expected_fp computed
-	dest="$(registry_pubkey_dest)"
+	dest="${FEDERATION_ROOT}/certs/${REGISTRY_PUBKEY_FILENAME}"
+	# site.env, when present, supplies FEDERATION_REGISTRY_URL and the fingerprint pin.
 	load_site_env_file 2>/dev/null || true
-	local base="${FEDERATION_REGISTRY_URL:-}"
-	[[ -n "${base}" ]] || die "FEDERATION_REGISTRY_URL is unset (set in site.env or export)"
-	url="$(registry_pubkey_url "${base}")"
+	[[ -n "${FEDERATION_REGISTRY_URL:-}" ]] || die "FEDERATION_REGISTRY_URL is unset (set in site.env or export)"
+	url="${FEDERATION_REGISTRY_URL%/}/${REGISTRY_PUBKEY_FILENAME}"
 	if [[ -r "${dest}" && "${FEDERATION_REGISTRY_PUBKEY_FORCE_FETCH:-0}" != "1" ]]; then
 		info "Registry public key already present at ${dest} (set FEDERATION_REGISTRY_PUBKEY_FORCE_FETCH=1 to re-download)"
 		return 0
@@ -55,10 +31,7 @@ main() {
 	fi
 	mv "${tmp}" "${dest}"
 	chmod 0644 "${dest}"
-	expected_fp="$(fingerprint_from_site_env)"
-	if [[ -z "${expected_fp}" ]]; then
-		expected_fp="${FEDERATION_REGISTRY_PUBKEY_FINGERPRINT:-}"
-	fi
+	expected_fp="${FEDERATION_REGISTRY_PUBKEY_FINGERPRINT:-}"
 	if [[ -n "${expected_fp}" ]]; then
 		computed="$(cd "${FEDERATION_ROOT}" && uv run sds-federation-registry fingerprint --public-key-path "${dest}")"
 		if [[ "${computed}" != "${expected_fp}" ]]; then

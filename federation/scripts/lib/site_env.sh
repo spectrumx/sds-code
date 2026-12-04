@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires FEDERATION_ROOT.
+# Requires common.sh (FEDERATION_ROOT, env_value).
 
 site_env_path() {
 	printf '%s/site.env\n' "${FEDERATION_ROOT}"
@@ -7,19 +7,7 @@ site_env_path() {
 
 # Value from site.env (handles double-quoted lines from write_site_env.py).
 site_env_value() {
-	local key=$1
-	local file line raw
-	file="$(site_env_path)"
-	[[ -f "${file}" ]] || return 0
-	line="$(grep -E "^${key}=" "${file}" 2>/dev/null | tail -1)" || return 0
-	[[ -n "${line}" ]] || return 0
-	raw="${line#*=}"
-	if [[ "${raw}" == \"*\" && "${raw}" == *\" ]]; then
-		raw="${raw:1:${#raw}-2}"
-		raw="${raw//\\\"/\"}"
-		raw="${raw//\\\\/\\}"
-	fi
-	printf '%s\n' "${raw}"
+	env_value "$(site_env_path)" "$1"
 }
 
 load_site_env_file() {
@@ -30,10 +18,23 @@ load_site_env_file() {
 	source "${site_env}"
 }
 
+# Operator settings in site.env that a re-render must keep. Identity and the URLs derived
+# from it (sync, gateway, Redis) are left out on purpose: they follow the current inputs.
+SITE_ENV_RESTORED_KEYS=(
+	FEDERATION_PEER_CA_PATH
+	FEDERATION_REGISTRY_URL
+	FEDERATION_REGISTRY_PUBLISH_ENABLED
+	FEDERATION_REGISTRY_CONSUMER_ENABLED
+	FEDERATION_REGISTRY_PUBKEY_PATH
+	FEDERATION_REGISTRY_REFRESH_SECS
+	FEDERATION_REGISTRY_WELL_KNOWN_URL
+	FEDERATION_REGISTRY_PUBKEY_FINGERPRINT
+)
+
 # Restore persisted optional vars when re-rendering; never override exported identity.
 load_site_env_for_render() {
 	local key stored
-	for key in FEDERATION_PEER_CA_PATH FEDERATION_REGISTRY_URL FEDERATION_REGISTRY_PUBLISH_ENABLED FEDERATION_REGISTRY_CONSUMER_ENABLED; do
+	for key in "${SITE_ENV_RESTORED_KEYS[@]}"; do
 		if [[ -n "${!key:-}" ]]; then
 			continue
 		fi

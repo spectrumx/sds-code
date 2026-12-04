@@ -12,7 +12,6 @@ from sds_federation.schemas.webhooks import AssetTypeEnum
 from sds_federation.schemas.webhooks import AssetUpdatedWebhook
 from sds_federation.services.bootstrap import bootstrap_peer_sync_list
 from sds_federation.services.bootstrap import push_site_hello_to_peer
-from sds_federation.services.bootstrap import register_with_peers
 from sds_federation.services.fed_index import FederatedAssetIndexer
 from sds_federation.services.fed_index import doc_id
 from sds_federation.services.local_events import dispatch_federation_redis_payload
@@ -22,6 +21,7 @@ from sds_federation.testing.sample_data import simulated_dataset_redis_payload
 
 from tests.support.federation_mesh import PEER_ONE_FQDN
 from tests.support.federation_mesh import TESTSITE_FQDN
+from tests.support.federation_mesh import register_with_peers
 
 if TYPE_CHECKING:
     from tests.support.federation_mesh import FederationMesh

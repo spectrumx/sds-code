@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Generate a local dev PKI for federation mTLS experiments.
 #
-# Documentation: docs/mtls-certificates.md
-#
 # Output directory defaults to federation/certs/ (mounted at /etc/sds/certs in compose).
 #
 # Usage:

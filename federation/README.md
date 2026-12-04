@@ -1,251 +1,118 @@
-# SDS Federation Sync
+# SDS Federation
 
-FastAPI service that indexes federated dataset/capture metadata into OpenSearch
-(`fed-datasets`, `fed-captures`), receives peer webhooks, and bootstraps from the
-local gateway export API plus peer sync list endpoints.
+Federation lets SDS sites find each other's **public datasets and captures**. Each site
+runs a small **sync** service next to its gateway. Sync copies other sites' public
+metadata into local search. It never copies the files themselves.
 
-On startup (unless `FEDERATION_BOOTSTRAP_ON_START=false`):
-
-1. Ensure `fed-*` indices exist
-2. Mint or reuse a FederationSync export Api-Key
-3. Pull local gateway `/api/v1/federation/export/{datasets,captures}/`
-4. Pull each peer’s `/sync/api/v1/webhook/list-{datasets,captures}/`
-5. Register with peers via `POST .../webhook/site-hello`
-6. Subscribe to Redis `federation:events:{site}` for incremental updates
-
-**URLs:** Local debug sync is host **8001** → container `:8000`
-(`http://localhost:8001/sync/health`). Peers use **HTTPS :443** via Traefik
-`PathPrefix(/sync)` (prefix **not** stripped), e.g. `https://sds.crc.nd.edu/sync/health`.
-Set `[site].sync_service_url` / `FEDERATION_SYNC_SERVICE_URL` to that public HTTPS URL
-(not `:8001`). Production compose loads sync URL and related vars from gitignored
-`site.env` (see `site.example.env`).
-
-**Registry / mesh operators:** [docs/federation-operator-runbook.md](docs/federation-operator-runbook.md).
-
-Local E2E: [scripts/local_e2e/README.md](scripts/local_e2e/README.md).
+Sites join through a **signed registry** run by the flagship site, **sds.crc.nd.edu**.
+A new site applies once and staff approve it. After that, every site adds the new one
+automatically. Nobody edits peer lists by hand.
 
 ---
 
-## Site identity (critical)
+## Start here
 
-| Setting | Matches | Used for |
-|---------|---------|----------|
-| `FEDERATION_SITE_NAME` | toml `[site].name` | Short peer id; Redis `federation:events:{name}` |
-| `SDS_SITE_FQDN` | toml `[site].fqdn` | OpenSearch **`site_name`**; sync `list-*` filters; Traefik `Host()` |
+| I want to… | Go to |
+|------------|-------|
+| **Join my site to the federation** | [Join a site](docs/federation-operator-runbook.md#1-join-a-site). In short: `cd federation && just federation-init --wait` |
+| **Approve applications** (flagship staff) | [Approve applications](docs/federation-operator-runbook.md#2-approve-applications-staff) |
+| **Set up the flagship** | [Set up the flagship](docs/federation-operator-runbook.md#3-set-up-the-flagship) |
+| **Develop or test locally** | [Local lab](docs/federation-operator-runbook.md#4-local-lab). The full join test is [`just e2e-registry-join`](docs/federation-operator-runbook.md#test-the-full-join-just-e2e-registry-join) |
+| **Fix something** | [Troubleshooting](docs/federation-operator-runbook.md#6-troubleshooting) |
 
-Do **not** put the short name into OpenSearch docs. Local lab: `name=crc`, `fqdn=sds.localhost`.
-Peer lab: `name=peer`, `fqdn=peer.local`.
-
-Config: gitignored `federation.toml`, `site.env` (production compose), repo-root
-`federation-shared.env`, gateway `FEDERATION_ENABLED=true` in `django.env`.
-
----
-
-## Production: start order
-
-Prerequisites: Docker, `just`, DNS A/AAAA for your FQDN, ports 80/443 (Let's Encrypt).
-
-| Step | Directory | Command |
-|------|-----------|---------|
-| 1. Traefik | `network/` | `just up` — routes in `traefik/conf.d/` (`00-federation-sync.toml` for ND sites; wizard adds `<site>-sync.toml` for new hosts) |
-| 2. Gateway | `gateway/` | `./scripts/generate-secrets.sh production` then `just up` |
-| 3. Federation | `federation/` | `SDS_ENV=production just federation-onboard` (below) |
-
-### Onboard a new site (recommended)
-
-Gateway and Traefik must already be up.
-
-```bash
-cd federation
-SDS_ENV=production just federation-onboard
-```
-
-The wizard prompts for FQDN, short site id, display name, bootstrap peer FQDN, optional
-peer CA path; renders `site.env`, `federation.toml`, gateway federation block in
-`django.env`, and Traefik drop-in when needed; runs `federation-doctor`; ensures secrets;
-`init_federation_sync_token`; builds and starts sync; waits for `"status":"ok"` on
-host `http://127.0.0.1:8001/sync/health` (not public HTTPS — avoids hairpin/TLS during
-first boot), restarts sync once; prints a `[[peers]]` block for the peer operator.
-
-**Non-interactive** — export variables, then the same command:
-
-```bash
-export SDS_SITE_FQDN=your-site.example.edu
-export SDS_SITE_NAME=your-site
-export SDS_SITE_DISPLAY_NAME="Your Site"
-export FEDERATION_PEER_FQDN=sds.crc.nd.edu
-# optional: FEDERATION_PEER_CA_PATH=/path/to/ca.pem
-SDS_ENV=production just federation-onboard
-```
-
-**Render only** (no container changes): set `SDS_SITE_*`, then
-`SDS_ENV=production just federation-render-config` (templates in `templates/`).
-Skip Traefik: `RENDER_TRAEFIK_SYNC=0`. **Preflight:** `just federation-doctor`
-(`FEDERATION_DOCTOR_SKIP_DNS=1` / `FEDERATION_DOCTOR_SKIP_DB=1` as needed).
-
-**Add a peer** on this host:
-
-```bash
-# Discover name, display_name, gateway_api_base, and sync_service_url from the peer gateway:
-SDS_ENV=production just federation-add-peer --fqdn peer.example.edu --discover
-
-# Or set fields explicitly:
-SDS_ENV=production just federation-add-peer \
-  --name peer-id --fqdn peer.example.edu \
-  --sync-url https://peer.example.edu/sync/ \
-  --gateway-api-base https://peer.example.edu/api/v1
-```
-
-Each site exposes `GET https://<fqdn>/.well-known/sds-federation.json` from **federation
-sync** when Traefik routes that path to sync (recommended for production, sync-only peers,
-and local lab with `compose.local.yaml`). Set the applicant challenge token on **sync**,
-not the gateway django process.
-
-Registry apply, verify, and staff publish: [docs/federation-operator-runbook.md](docs/federation-operator-runbook.md).
-
-Optional `--ca-cert-path` (file under `federation/certs/` in the sync container).
-Reciprocal `[[peers]]` on the remote site is still manual.
-
-**Manual production** (debugging): copy `site.example.env` → `site.env`,
-`federation.example.toml` → `federation.toml`, align `[site]` with `django.env`,
-`init_federation_sync_token` on `sds-gateway-prod-app`, then
-`SDS_ENV=production just build && just up`. Verify:
-`curl -sS https://<fqdn>/sync/health | jq .` (`"status":"ok"`).
+All commands run from this `federation/` directory. List them with `just --list`.
 
 ---
 
-## Local development
+## How sync works
 
-Lab sync URL for health checks: `http://localhost:8001/sync` (not Traefik).
+When sync starts, it:
 
-### Option A — same wizard as production
+1. creates its search indexes (`fed-datasets`, `fed-captures`);
+2. gets an API key from its own gateway and pulls the site's public metadata;
+3. pulls each peer's public metadata;
+4. says hello to each peer, so peers send it future updates;
+5. listens for changes and passes them on to peers.
 
-```bash
-cd gateway && ./scripts/generate-secrets.sh local && just up
-cd ../federation
-SDS_ENV=local just federation-onboard
-```
+Set `FEDERATION_BOOTSTRAP_ON_START=false` to skip steps 2–4.
 
-Defaults: `crc` / `sds.localhost`, advertised sync URL
-`http://sds-federation-local-sync:8000/sync` (Docker DNS for site-hello / peers), host health
-`http://localhost:8001/sync`. Peer
-`peer.local` with `sync_service_url = http://sds-federation-peer-sync:8000/sync` for
-`just deploy-local-peer-2-peer`. Keep `federation.peer.toml` reciprocal (see wizard output).
+**Where sync is reachable:**
 
-### Option B — manual
-
-```bash
-cd gateway
-./scripts/generate-secrets.sh local
-# django.env: FEDERATION_ENABLED=true, FEDERATION_SITE_NAME=crc, SDS_SITE_FQDN=sds.localhost,
-#   FEDERATION_SYNC_HEALTH_URL=http://sds-federation-local-sync:8000/sync/health,
-#   FEDERATION_SYNC_USER_EMAIL=federation-sync@internal.local
-just up
-docker compose -f compose.local.yaml exec sds-gateway-local-app \
-  uv run manage.py init_federation_sync_token
-
-cd ../federation
-cp federation.example.toml federation.toml   # [site] matches gateway
-# Flagship registry: cp signing key to secrets/registry/sign.pem (see secrets/registry/README.md)
-just build && just up
-curl -s http://localhost:8001/sync/health | jq .
-```
-
-Leave `FEDERATION_SYNC_SERVER_API_KEY` empty in `federation-shared.env` so sync mints
-the export key. Optional: `FEDERATION_SKIP_SYNC_HEALTH_PROBE=true` until sync is up.
-
-### Flagship registry (sync-owned manifest)
-
-| Item | Location |
-|------|----------|
-| Signing key | `federation/secrets/registry/sign.pem` → container `/etc/sds/secrets/registry/sign.pem` |
-| Published manifest | Docker volume `sds-federation-*-registry-publish` → `/var/lib/sds/registry-publish` |
-| Public key + fingerprint | `federation/certs/sds-registry.pub.pem`; set `FEDERATION_REGISTRY_PUBKEY_FINGERPRINT` in `site.env` or `.env.local` |
-| Gateway intake | Apply + **Verify domain** UI (→ sync internal API), staff approve, **Publish registry** |
-| Sync internal API | `FEDERATION_SYNC_ADMIN_TOKEN` in `federation-shared.env`; gateway `FEDERATION_SYNC_INTERNAL_URL` |
-
-Render/onboard with publish block: `FEDERATION_REGISTRY_PUBLISH_ENABLED=true` (see `site.example.env`).
-Preflight: `just federation-doctor` or `FEDERATION_DOCTOR_CHECK=registry ./scripts/bin/federation-doctor.sh`.
-
-**Local peer mesh:**
-
-```bash
-just deploy-local-peer-2-peer
-just seed-peer
-docker restart sds-federation-local-sync
-```
-
-Tear down: `just down-peer-2-peer` or
-`docker compose -f compose.local.yaml -f compose.peer.local.yaml down`.
-
-Two-server peer lab: [docs/federation-operator-runbook.md#8-local-lab](docs/federation-operator-runbook.md#8-local-lab).
+- In production, peers reach sync over HTTPS at `https://<your-fqdn>/sync`, for example
+  `https://sds.crc.nd.edu/sync/health`. Traefik routes it, and the `/sync` prefix is kept.
+- On a local machine it's `http://localhost:8001/sync`.
 
 ---
 
-## Verify
+## Site identity
 
-| Check | Command |
-|-------|---------|
-| Sync health | `curl -sS http://localhost:8001/sync/health \| jq .` (local) or `https://<fqdn>/sync/health` (prod) — need `"status":"ok"` |
-| Export Api-Key | `TOKEN=$(grep '^FEDERATION_SYNC_DRF_TOKEN=' ../federation-shared.env \| cut -d= -f2-)` then `curl -sS http://localhost:8000/users/get-federation-sync-api-key/ -H "Authorization: Token $TOKEN"` — use `Authorization: Api-Key: <key>` |
-| Indexed FQDN | `curl -s 'http://localhost:9200/fed-datasets/_search' \| jq '.hits.hits[]._source.site_name'` |
-| List API | `curl -s http://localhost:8001/sync/api/v1/webhook/list-datasets/ \| jq 'length'` |
+Every site has two names. Mixing them up is the most common setup mistake.
 
-Publish test data:
+| Name | Example | Set in | Used for |
+|------|---------|--------|----------|
+| **Site id** (short) | `crc` | `FEDERATION_SITE_NAME`, `[site].name` in `federation.toml` | Event channel `federation:events:<id>`, registry entries |
+| **FQDN** | `sds.crc.nd.edu` | `SDS_SITE_FQDN`, `[site].fqdn` | The `site_name` field in search documents, peer lookups, Traefik routing |
+
+Search documents always store the **FQDN**, never the short id. The local lab uses
+`crc` / `sds.localhost`, and its test peer uses `peer` / `peer.local`.
+
+**Config files** (all gitignored):
+
+- `federation.toml`: this site and its peers;
+- `site.env`: production settings, written by onboarding;
+- `../federation-shared.env`: secrets shared by the gateway and sync.
+
+The gateway also needs `FEDERATION_ENABLED=true` in its `django.env`.
+
+---
+
+## Auth
+
+| Secret | Where it lives | What it's for |
+|--------|----------------|---------------|
+| `FEDERATION_SYNC_DRF_TOKEN` | `federation-shared.env`, loaded into the gateway DB by `init_federation_sync_token` | Lets sync request its export API key (40 characters) |
+| `FEDERATION_SYNC_SERVER_API_KEY` | Created by sync at startup. Leave it empty in `federation-shared.env` | Sync reads the gateway's `/federation/export/*` |
+| `FEDERATION_SYNC_ADMIN_TOKEN` | `federation-shared.env` | The gateway calls sync's internal registry API (flagship only) |
+
+There is **no** `create_federation_sync_api_key` command.
+
+---
+
+## Check that it works
+
+Use `localhost:8001` locally, or `https://<fqdn>` in production.
+
+**Sync is healthy.** The response should contain `"status":"ok"`:
 
 ```bash
-cd gateway
+curl -sS http://localhost:8001/sync/health | jq .
+```
+
+**Sync has this site's data.** This counts the datasets this site offers to peers:
+
+```bash
+curl -s http://localhost:8001/sync/api/v1/webhook/list-datasets/ | jq 'length'
+```
+
+**Search documents use the FQDN.** Each `site_name` should be an FQDN, not a short id:
+
+```bash
+curl -s 'http://localhost:9200/fed-datasets/_search' | jq '.hits.hits[]._source.site_name'
+```
+
+**To publish a test dataset**, run this from `gateway/`:
+
+```bash
 docker compose -f compose.local.yaml exec sds-gateway-local-app \
   python manage.py publish_for_federation --dataset-uuid <uuid> --capture-uuids <uuid>
 ```
 
 ---
 
-## Auth model
+## Tests
 
-| Secret | Where | Role |
-|--------|--------|------|
-| `FEDERATION_SYNC_DRF_TOKEN` | `federation-shared.env` → DB via `init_federation_sync_token` | Mint endpoint auth (40 chars) |
-| `FEDERATION_SYNC_SERVER_API_KEY` | Minted by sync (or shared env) | Gateway `/federation/export/*` |
-
-There is **no** `create_federation_sync_api_key` command.
-
----
-
-## Commands (`cd federation`)
-
-| Recipe | Purpose |
-|--------|---------|
-| `just federation-onboard` | Site onboarding wizard |
-| `just federation-preflight-apply` | Pre–registry-apply checks |
-| `just federation-join-registry` | Challenge token + post-recreate preflight |
-| `just federation-render-config` | Render `site.env`, `federation.toml`, django block, Traefik |
-| `just federation-doctor` | Identity, token, URL, network checks |
-| `just federation-fetch-registry-pubkey` | Pull mothership registry verifying PEM |
-| `just federation-add-peer` | Append `[[peers]]`, restart sync |
-| `just build` / `just up` / `just down` | Sync container (`SDS_ENV=local\|production`) |
-| `just deploy-local-peer-2-peer` | Local + peer stacks |
-| `just seed-peer` | Dummy peer docs on :9201 |
-| `just verify-federation-live` | Live pipeline check |
-| `just simulate-redis` | Inject federation Redis events |
-| `just test` / `just test-regression` / `just test-integration` | Pytest |
-| `just env` | Selected env; warns if `site.env` missing |
-
----
-
-## Troubleshooting
-
-| Symptom | Check |
-|---------|--------|
-| Export `503` | Sync health URL, Api-Key, Redis, `FEDERATION_ENABLED` |
-| Bootstrap mint fail | DRF token length 40; `init_federation_sync_token`; gateway URL |
-| Identity drift | `just federation-doctor` |
-| `list-*` empty but OS has docs | Doc `site_name` must be **FQDN**, not short name |
-| `/sync` 404 at edge | Traefik `conf.d` for your FQDN; restart `network` after route changes |
-| site-hello race | Wizard restarts sync; or `docker restart <sync-container>` |
-| Redis events missing | Unset `FEDERATION_EVENTS_CHANNEL` → `federation:events:{FEDERATION_SITE_NAME}` |
-| Gateway code not live | Rebuild gateway image (not fully bind-mounted) |
-| Docker build / `sds-opensearch-query` | Build context repo root; `COPY common/` |
-
-Peer mesh notes: peer stack has no gateway — `GATEWAY_INTERNAL_BASE_URL` errors in peer
-logs are expected. Peer-owned docs use `just seed-peer` (`site_name=peer.local`).
+```bash
+just test               # everything
+just test-regression
+just test-integration
+```

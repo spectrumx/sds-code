@@ -49,7 +49,7 @@ recreate_gateway_for_updated_env() {
 	local compose_file app
 	compose_file="$(gateway_compose_file)"
 	app="$(gateway_app_service)"
-	if ! docker ps --format '{{.Names}}' | grep -qx "${app}"; then
+	if ! container_running "${app}"; then
 		info "Gateway app not running (skipping recreate — start gateway before onboard)"
 		return 0
 	fi
@@ -68,25 +68,22 @@ init_sync_token() {
 }
 
 # Docker-network probe (new production FQDNs may have /sync Traefik only, not gateway Host()).
+_gateway_app_answers() {
+	docker exec "$1" curl -fsS -o /dev/null --max-time 3 "$2" 2>/dev/null
+}
+
 wait_gateway_app_ready() {
-	local app port wait_secs deadline
+	local app port url wait_secs=${WAIT_SECS:-180}
 	app="$(gateway_app_service)"
 	case "${SDS_ENV_TYPE}" in
 	production) port=18000 ;;
 	*) port=8000 ;;
 	esac
-	if ! docker ps --format '{{.Names}}' | grep -qx "${app}"; then
+	container_running "${app}" ||
 		die "${app} not running — start gateway before federation onboard"
-	fi
-	wait_secs=${WAIT_SECS:-180}
-	deadline=$((SECONDS + wait_secs))
-	info "Waiting for gateway app ${app} (http://127.0.0.1:${port}/ in container)"
-	while ((SECONDS < deadline)); do
-		if docker exec "${app}" curl -fsS -o /dev/null --max-time 3 "http://127.0.0.1:${port}/" 2>/dev/null; then
-			info "Gateway app ${app} is up"
-			return 0
-		fi
-		sleep 2
-	done
-	die "Gateway app ${app} not healthy after ${wait_secs}s"
+	url="http://127.0.0.1:${port}/"
+	info "Waiting for gateway app ${app} (${url} in container)"
+	poll_until "${wait_secs}" 2 _gateway_app_answers "${app}" "${url}" ||
+		die "Gateway app ${app} not healthy after ${wait_secs}s"
+	info "Gateway app ${app} is up"
 }
