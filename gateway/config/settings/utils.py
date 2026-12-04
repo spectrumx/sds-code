@@ -5,6 +5,17 @@ from loguru import logger as log
 from sentry_sdk.types import Event
 from sentry_sdk.types import Hint
 
+# Federation registry mothership HTTP names; not overridable via env (anti-spoof).
+FEDERATION_FLAGSHIP_GATEWAY_FQDN = "sds.crc.nd.edu"
+FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN = "sds-dev.crc.nd.edu"
+_FEDERATION_FLAGSHIP_LAB_HTTP_HOST = "sds.localhost"
+_FEDERATION_REGISTRY_INTAKE_HTTP_HOSTS = frozenset(
+    {
+        FEDERATION_FLAGSHIP_GATEWAY_FQDN,
+        FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN,
+    }
+)
+
 
 def _is_staging_guess() -> bool:
     """Determines if the current environment is staging based on hostname."""
@@ -78,33 +89,42 @@ def guess_admin_console_env(*, is_debug: bool) -> str:
     return "production"
 
 
-def is_flagship_gateway_deployment(
+def is_flagship_gateway_http_host(
+    host: str | None,
     *,
-    site_fqdn: str | None = None,
-    flagship_gateway_host: str | None = None,
+    allow_lab_hosts: bool = False,
 ) -> bool:
-    """True when this gateway's public FQDN is the federation mothership."""
-    normalized_site = (site_fqdn or os.getenv("SDS_SITE_FQDN", "")).strip().lower()
-    normalized_flagship = (
-        (flagship_gateway_host or os.getenv("FLAGSHIP_GATEWAY_HOST", "sds.crc.nd.edu"))
-        .strip()
-        .lower()
+    """True when clients reached the gateway on a mothership HTTP hostname."""
+    # Imported here: settings modules import this file before Django is set up.
+    from django.http.request import split_domain_port
+
+    normalized, _port = split_domain_port((host or "").strip())
+    if normalized in _FEDERATION_REGISTRY_INTAKE_HTTP_HOSTS:
+        return True
+    return allow_lab_hosts and normalized == _FEDERATION_FLAGSHIP_LAB_HTTP_HOST
+
+
+def federation_registry_intake_active(
+    *,
+    intake_enabled: bool,
+    http_host: str | None,
+    allow_lab_hosts: bool = False,
+) -> bool:
+    """Registry UI/API intake is only served on the mothership HTTP hostname."""
+    if not intake_enabled:
+        return False
+    return is_flagship_gateway_http_host(
+        http_host,
+        allow_lab_hosts=allow_lab_hosts,
     )
-    if not normalized_site or not normalized_flagship:
-        return False
-    return normalized_site == normalized_flagship
 
 
-def resolve_federation_registry_intake_enabled(
-    *,
-    site_fqdn: str,
-    flagship_gateway_host: str,
-    intake_requested: bool,
-) -> bool:
-    """True only when intake is requested and this deployment is the flagship host."""
-    if not intake_requested:
-        return False
-    return is_flagship_gateway_deployment(
-        site_fqdn=site_fqdn,
-        flagship_gateway_host=flagship_gateway_host,
+def registry_intake_active_for_request(request) -> bool:
+    """``federation_registry_intake_active`` for this request and the settings."""
+    from django.conf import settings
+
+    return federation_registry_intake_active(
+        intake_enabled=getattr(settings, "FEDERATION_REGISTRY_INTAKE_ENABLED", False),
+        http_host=request.get_host(),
+        allow_lab_hosts=settings.DEBUG,
     )

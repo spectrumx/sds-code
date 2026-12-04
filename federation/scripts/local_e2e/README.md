@@ -1,102 +1,178 @@
-# Local federation live test
+# Testing federation locally
 
-Exercise gateway → sync → OpenSearch without depending on any remote production site.
+Everything here runs on one machine and doesn't depend on any production site. Run commands
+from `federation/` unless a step says otherwise.
 
-**Never commit API tokens.** Copy `env.example` → `.env` in this directory (gitignored).
+| I want to test… | Do this |
+|-----------------|---------|
+| **The whole join**: apply, verify, approve, new site connects | [`just e2e-registry-join`](#1-test-the-whole-join) |
+| **Data moving between two sites** | [Two-site lab](#2-test-data-moving-between-sites) |
+| **My own site's data reaching sync** | [Publish local data](#3-publish-your-own-data) |
 
-## Identity (do not mix these up)
+Set up the local site (`crc` / `sds.localhost`) first. See
+[Local lab](../../docs/federation-operator-runbook.md#4-local-lab) in the operator guide.
 
-| Setting | Role |
-|---------|------|
-| `FEDERATION_SITE_NAME` / toml `[site].name` | Short peer id; Redis channel `federation:events:{name}` |
-| `SDS_SITE_FQDN` / toml `[site].fqdn` | OpenSearch + export `site_name`; sync `list-*` filters |
+---
 
-Local compose defaults (see `federation.toml`): name `crc`, fqdn `sds.localhost`.
+## 1. Test the whole join
 
-## Prerequisites
+```bash
+just e2e-registry-join
+```
 
-1. Gateway stack up (`gateway` compose local): app, Redis, OpenSearch, object store.
-2. Federation sync up — either:
-   - Solo: `cd federation && just up` (port **8001**)
-   - Peer mesh: `just deploy-local-peer-2-peer` (local **8001**, peer **8002**)
-3. Gateway `django.env`:
-   - `FEDERATION_ENABLED=true`
-   - `FEDERATION_SITE_NAME` / `SDS_SITE_FQDN` match `federation.toml` `[site]`
-4. Mint export Api-Key (no `create_federation_sync_api_key` command):
+This starts a throwaway site, `newpeer.local`, and takes it through the full join with no
+browser:
+
+1. applies;
+2. verifies;
+3. checks the staff email;
+4. approves, which publishes the registry;
+5. waits until the new site and crc connect.
+
+It takes 1–3 minutes and ends with `PASS` or `ERROR: …`, then cleans up after itself.
+
+**Useful options:**
+
+- `--no-build` reuses the existing sync image.
+- `--keep` leaves newpeer running so you can look around:
+    - its sync: <http://localhost:8003/sync/health>
+    - the application: <http://sds.localhost/users/federation/registry/>
+    - the staff email: <http://localhost:8025> (MailHog)
+
+  Run it again without `--keep` to clean up.
+
+**What you need first:**
+
+- an active staff user;
+- crc set up as the registry flagship;
+- a gateway image that matches your code.
+
+How to set each one up, and what to do if it fails:
+[Test the full join](../../docs/federation-operator-runbook.md#test-the-full-join-just-e2e-registry-join).
+
+---
+
+## 2. Test data moving between sites
+
+This lab has two sites that list each other as peers, with no registry:
+
+- **crc** on `:8001`;
+- **peer.local** on `:8002`, which has no gateway.
+
+```bash
+just deploy-local-peer-2-peer
+```
+
+```bash
+just seed-peer                             # put sample documents in the peer
+```
+
+```bash
+docker restart sds-federation-local-sync   # crc pulls the peer's documents
+```
+
+Check that crc now has the peer's documents. Expect `site: "peer.local"`:
+
+```bash
+curl -s 'http://localhost:9200/fed-datasets/_search' | jq '.hits.hits[]._source | {site: .site_name, name}'
+```
+
+Stop both sites with `just down-peer-2-peer`. Errors about `GATEWAY_INTERNAL_BASE_URL` in the
+peer's logs are expected.
+
+---
+
+## 3. Publish your own data
+
+**Before you start:**
+
+- In the gateway's `django.env`:
+    - `FEDERATION_ENABLED=true` is set;
+    - `FEDERATION_SITE_NAME` and `SDS_SITE_FQDN` match `[site]` in `federation.toml`.
+- Sync is running: `just up` (port 8001), or the two-site lab above.
+- The gateway's capture indexes exist. Run this from `gateway/`:
+
+  ```bash
+  docker compose -f compose.local.yaml exec sds-gateway-local-app uv run manage.py init_indices
+  ```
+
+**1. Publish a dataset.** In the gateway UI, create a public, final dataset and attach any
+local capture. Then, from `gateway/`, run:
+
+```bash
+docker compose -f compose.local.yaml exec sds-gateway-local-app \
+  uv run manage.py publish_for_federation --dataset-uuid <dataset-uuid> --capture-uuids <capture-uuid>
+```
+
+**2. Check it reached search.** Each `site_name` should be your FQDN (`sds.localhost`),
+not the short id:
+
+```bash
+curl -s 'http://localhost:9200/fed-datasets/_search' | jq '.hits.hits[]._source.site_name'
+```
+
+**3. Run the live check.** It confirms sync is healthy and the gateway's export answers.
+It needs an export API key:
+
+1. Copy the example settings. This file is gitignored; never commit keys:
 
    ```bash
-   TOKEN=$(grep '^FEDERATION_SYNC_DRF_TOKEN=' ../../../federation-shared.env | cut -d= -f2-)
-   curl -sS http://localhost:8000/users/get-federation-sync-api-key/ \
-     -H "Authorization: Token $TOKEN" | jq -r .api_key
-   # save as FEDERATION_GATEWAY_API_KEY in .env
+   cp scripts/local_e2e/env.example scripts/local_e2e/.env
    ```
 
-   Header form: `Authorization: Api-Key: <key>` (colon after `Api-Key`).
-5. Gateway capture indices: `python manage.py init_indices` (inside app container).
+2. Get a key:
 
-## Recommended: peer seed (no RF files)
+   ```bash
+   TOKEN=$(grep '^FEDERATION_SYNC_DRF_TOKEN=' ../federation-shared.env | cut -d= -f2-)
+   curl -sS http://localhost:8000/users/get-federation-sync-api-key/ -H "Authorization: Token $TOKEN" | jq -r .api_key
+   ```
 
-For peer→local backfill / `list-*` without a second gateway:
+3. Put the key in `scripts/local_e2e/.env` as `FEDERATION_GATEWAY_API_KEY`, then run:
+
+   ```bash
+   set -a && source scripts/local_e2e/.env && set +a
+   ```
+
+   ```bash
+   just verify-federation-live
+   ```
+
+To check by hand instead, compare what the gateway exports with what sync offers peers:
 
 ```bash
-cd federation
-just seed-peer
-docker restart sds-federation-local-sync
-curl -s 'http://localhost:9200/fed-datasets/_search' \
-  | jq '.hits.hits[]._source | {site: .site_name, name}'
+curl -s http://localhost:8000/api/v1/federation/export/datasets/ -H "Authorization: Api-Key: $FEDERATION_GATEWAY_API_KEY" | jq 'length'
 ```
 
-## Local-owned data: publish any capture
-
-Create a public FINAL dataset in the UI or API (attach any local capture), then:
-
 ```bash
-cd gateway
-docker compose -f compose.local.yaml exec sds-gateway-local-app \
-  python manage.py publish_for_federation \
-  --dataset-uuid <dataset-uuid> \
-  --capture-uuids <capture-uuid>
-```
-
-Optional Redis fan-out:
-
-```bash
-cd federation
-just simulate-redis --event-type updated --item-type dataset --uuid <dataset-uuid>
-```
-
-Confirm OpenSearch `site_name` is the FQDN:
-
-```bash
-curl -s 'http://localhost:9200/fed-datasets/_search' \
-  | jq '.hits.hits[]._source.site_name'
-# → matches SDS_SITE_FQDN / [site].fqdn
-```
-
-## Verify
-
-```bash
-cd federation
-set -a && source scripts/local_e2e/.env && set +a
-just verify-federation-live
-```
-
-Or:
-
-```bash
-curl -s http://localhost:8000/api/v1/federation/export/datasets/ \
-  -H "Authorization: Api-Key: $FEDERATION_GATEWAY_API_KEY" | jq 'length'
 curl -s http://localhost:8001/sync/api/v1/webhook/list-datasets/ | jq 'length'
 ```
 
-## Optional: import a capture via SDK
+Note the colon in `Api-Key:`.
 
-Federation does **not** ship remote download/upload helpers. Use the SpectrumX SDK from
-`sdk/` against whatever host you choose (`SDS_HOST`, `SDS_SECRET_TOKEN`), then upload
-to local gateway (`LOCAL_SDS_HOST` / `LOCAL_SDS_SECRET_TOKEN`). See `sdk/docs` for
-`download_dataset` / `upload_capture`. Ensure channel layout and `drf_properties.h5`
-match what the local gateway expects before `publish_for_federation`.
+**Optional: send a test event** to the federation event channel:
 
-## Remote peer (two servers)
+```bash
+REDIS_URL=redis://localhost:<port>/0 just simulate-redis --uuid <dataset-uuid>
+```
 
-See [../../docs/peer-remote-test.md](../../docs/peer-remote-test.md).
+`REDIS_URL` defaults to `redis://localhost:6379/0`. The local gateway doesn't expose its Redis
+(`sds-gateway-local-redis`) to your machine, so first publish its port or point `REDIS_URL`
+at a Redis you can reach.
+
+### Using real captures
+
+Federation has no download or upload tools of its own. To copy a real capture from another
+SDS host:
+
+1. Download it with the SpectrumX SDK in `sdk/`, setting `SDS_HOST` and `SDS_SECRET_TOKEN`.
+2. Upload it to your local gateway, setting `LOCAL_SDS_HOST` and `LOCAL_SDS_SECRET_TOKEN`.
+   See `download_dataset` and `upload_capture` in `sdk/docs`.
+3. Check the channel layout and `drf_properties.h5` match what the local gateway expects.
+4. Run `publish_for_federation`.
+
+---
+
+## Two machines
+
+To run the peer on a separate server with its own FQDN, see
+[Two machines](../../docs/federation-operator-runbook.md#two-machines) in the operator guide.

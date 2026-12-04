@@ -15,21 +15,15 @@ from sds_gateway.api_methods.federation.registry_application_staff_ops import (
 from sds_gateway.api_methods.federation.registry_challenge import (
     hash_registry_challenge_token,
 )
-from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
+from sds_gateway.api_methods.tests.factories import RegistryApplicationFactory
+from sds_gateway.users.tests.factories import UserFactory
 
 
 @pytest.mark.django_db
-def test_staff_publish_registry_post(client, user, settings) -> None:
-    settings.SDS_SITE_FQDN = "sds.crc.nd.edu"
-    settings.FLAGSHIP_GATEWAY_HOST = "sds.crc.nd.edu"
-    settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
-    staff = user.__class__.objects.create_user(
-        email="staff@example.com",
-        password="test-pass-12345",
-        is_staff=True,
-    )
-    RegistryApplication.objects.create(
+def test_staff_publish_registry_post(registry_client, user, settings) -> None:
+    staff = UserFactory(is_staff=True)
+    RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,
@@ -40,7 +34,7 @@ def test_staff_publish_registry_post(client, user, settings) -> None:
         status=RegistryApplicationStatus.APPROVED.value,
     )
 
-    client.force_login(staff)
+    registry_client.force_login(staff)
     url = reverse("users:registry_application_publish_manifest")
     with (
         patch(
@@ -61,18 +55,15 @@ def test_staff_publish_registry_post(client, user, settings) -> None:
             ),
         ),
     ):
-        response = client.post(url)
+        response = registry_client.post(url)
 
     assert response.status_code == HTTPStatus.FOUND
     assert response.url == reverse("users:registry_application_list")
 
 
 @pytest.mark.django_db
-def test_non_staff_cannot_publish(client, user, settings) -> None:
-    settings.SDS_SITE_FQDN = "sds.crc.nd.edu"
-    settings.FLAGSHIP_GATEWAY_HOST = "sds.crc.nd.edu"
-    settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
-    client.force_login(user)
+def test_non_staff_cannot_publish(registry_client, user, settings) -> None:
+    registry_client.force_login(user)
     url = reverse("users:registry_application_publish_manifest")
-    response = client.post(url)
+    response = registry_client.post(url)
     assert response.status_code == HTTPStatus.FORBIDDEN

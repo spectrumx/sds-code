@@ -1,6 +1,6 @@
 Federation registry: peer pending approval
 
-A new site passed domain verification and is awaiting staff approval before it can be published in the signed registry manifest.
+A new site passed domain verification and is awaiting staff approval. Approving it publishes it in the signed registry manifest automatically.
 
 FQDN: {{ fqdn }}
 Display name: {{ display_name }}

@@ -15,9 +15,9 @@ from sds_gateway.api_methods.federation.registry_application_challenge import (
 from sds_gateway.api_methods.federation.registry_challenge import (
     hash_registry_challenge_token,
 )
-from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
 from sds_gateway.api_methods.models import fqdn_has_open_registry_application
+from sds_gateway.api_methods.tests.factories import RegistryApplicationFactory
 from sds_gateway.users.forms import RegistryApplicationForm
 
 _TEST_CHALLENGE_HASH = hash_registry_challenge_token("test-challenge")
@@ -25,9 +25,8 @@ _TEST_CHALLENGE_HASH = hash_registry_challenge_token("test-challenge")
 
 @pytest.mark.django_db
 def test_withdraw_releases_fqdn(user) -> None:
-    application = RegistryApplication.objects.create(
+    application = RegistryApplicationFactory(
         fqdn="release.example.edu",
-        display_name="Site",
         contact=user,
         challenge_token_hash=_TEST_CHALLENGE_HASH,
         status=RegistryApplicationStatus.PENDING_VERIFICATION.value,
@@ -52,9 +51,7 @@ def test_withdraw_releases_fqdn(user) -> None:
 
 @pytest.mark.django_db
 def test_reissue_rotates_challenge(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
         challenge_token_hash=hash_registry_challenge_token("old"),
         status=RegistryApplicationStatus.VERIFICATION_FAILED.value,
@@ -75,23 +72,18 @@ def test_reissue_rotates_challenge(user) -> None:
 
 
 @pytest.mark.django_db
-def test_applicant_can_reissue_via_post(client, user, settings) -> None:
-    settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
-    settings.SDS_SITE_FQDN = "sds.crc.nd.edu"
-    settings.FLAGSHIP_GATEWAY_HOST = "sds.crc.nd.edu"
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+def test_applicant_can_reissue_via_post(registry_client, user, settings) -> None:
+    application = RegistryApplicationFactory(
         contact=user,
         challenge_token_hash=_TEST_CHALLENGE_HASH,
         status=RegistryApplicationStatus.PENDING_VERIFICATION.value,
     )
-    client.force_login(user)
+    registry_client.force_login(user)
     url = reverse(
         "users:registry_application_reissue_challenge",
         kwargs={"pk": application.pk},
     )
-    response = client.post(url)
+    response = registry_client.post(url)
     assert response.status_code == HTTPStatus.FOUND
     application.refresh_from_db()
     assert application.challenge_token_hash != _TEST_CHALLENGE_HASH

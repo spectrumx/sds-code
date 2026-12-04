@@ -10,6 +10,7 @@ from django.shortcuts import get_object_or_404
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import urlencode
 from django.views import View
 from django.views.decorators.http import require_POST
 from django.views.generic import DetailView
@@ -133,13 +134,39 @@ def _submit_registry_application(
     return redirect("users:registry_application_detail", pk=application.pk)
 
 
+# Query params ``federation-init`` sends so the apply form opens pre-filled.
+_APPLY_PREFILL_FIELDS = ("fqdn", "display_name", "proposed_site_name")
+_APPLY_PREFILL_MAX_LENGTH = 255
+
+
+def _flash_result(request: HttpRequest, result: Any) -> None:
+    """Show a service result: its message as success or error, then any warnings."""
+    if result.ok:
+        messages.success(request, result.message)
+    else:
+        messages.error(request, result.message)
+    for warning in getattr(result, "warnings", ()):
+        messages.warning(request, warning)
+
+
+def _apply_prefill_from_query(request: HttpRequest) -> dict[str, str]:
+    """Allow-listed, length-capped initial values (unvalidated until POST)."""
+    initial: dict[str, str] = {}
+    for name in _APPLY_PREFILL_FIELDS:
+        value = request.GET.get(name, "").strip()
+        if value:
+            initial[name] = value[:_APPLY_PREFILL_MAX_LENGTH]
+    return initial
+
+
 class RegistryApplicationView(
     RegistryIntakeRequiredMixin, Auth0LoginRequiredMixin, View
 ):
-    """Legacy apply URL: opens the create modal on the list page."""
+    """Apply URL: opens the create modal on the list page, keeping any prefill."""
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        return redirect(f"{reverse('users:registry_application_list')}?new=1")
+        query = urlencode({"new": "1", **_apply_prefill_from_query(request)})
+        return redirect(f"{reverse('users:registry_application_list')}?{query}")
 
     def post(self, request: HttpRequest) -> HttpResponse:
         form = RegistryApplicationForm(request.POST)
@@ -206,11 +233,7 @@ class RegistryApplicationReissueChallengeView(
         result = reissue_registry_challenge(application)
         if result.ok and result.raw_token:
             stash_challenge_token_for_display(request, application, result.raw_token)
-            messages.success(request, result.message)
-        elif result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -225,10 +248,9 @@ class RegistryApplicationWithdrawView(
             messages.error(request, "Only the applicant can withdraw this application.")
             return redirect("users:registry_application_detail", pk=application.pk)
         result = withdraw_registry_application(application)
+        _flash_result(request, result)
         if result.ok:
-            messages.success(request, result.message)
             return redirect("users:registry_application_list")
-        messages.error(request, result.message)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -250,10 +272,7 @@ class RegistryApplicationVerifyView(
             messages.error(request, "Only the applicant can run domain verification.")
             return redirect("users:registry_application_detail", pk=application.pk)
         result = verify_registry_application(application)
-        if result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -272,7 +291,10 @@ class RegistryApplicationListView(
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         context = super().get_context_data(**kwargs)
-        context["form"] = kwargs.get("form", self.form_class())
+        context["form"] = kwargs.get(
+            "form",
+            self.form_class(initial=_apply_prefill_from_query(self.request)),
+        )
         context["open_apply_modal"] = kwargs.get(
             "open_apply_modal",
             self.request.GET.get("new") == "1",
@@ -318,10 +340,7 @@ class RegistryApplicationApproveView(
             ca_cert_file=ca_cert_file,
             client_cert_fingerprints=fingerprints,
         )
-        if result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 
@@ -336,10 +355,7 @@ class RegistryApplicationPublishManifestView(
     def post(self, request: HttpRequest) -> HttpResponse:
         dry_run = request.POST.get("dry_run") == "1"
         result = publish_registry_manifest(dry_run=dry_run)
-        if result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_list")
 
 
@@ -359,10 +375,7 @@ class RegistryApplicationRejectView(
             request.user,
             reason=reason,
         )
-        if result.ok:
-            messages.success(request, result.message)
-        else:
-            messages.error(request, result.message)
+        _flash_result(request, result)
         return redirect("users:registry_application_detail", pk=application.pk)
 
 

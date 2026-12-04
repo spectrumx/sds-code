@@ -13,13 +13,13 @@ from sds_gateway.api_methods.federation.registry_manifest import manifest_min_se
 from sds_gateway.api_methods.federation.registry_manifest import (
     site_entry_from_application,
 )
-from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
+from sds_gateway.api_methods.tests.factories import RegistryApplicationFactory
 
 
 @pytest.mark.django_db
 def test_site_entry_from_application_uses_urls_and_certs(user) -> None:
-    application = RegistryApplication.objects.create(
+    application = RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer Site",
         contact=user,
@@ -28,7 +28,6 @@ def test_site_entry_from_application_uses_urls_and_certs(user) -> None:
         sync_service_url="https://peer.example.edu/sync",
         ca_cert_file="peer-ca.pem",
         client_cert_fingerprints=["sha256:abc"],
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.APPROVED.value,
     )
     entry = site_entry_from_application(application)
@@ -40,12 +39,11 @@ def test_site_entry_from_application_uses_urls_and_certs(user) -> None:
 
 @pytest.mark.django_db
 def test_site_entry_defaults_urls_from_fqdn(user) -> None:
-    application = RegistryApplication.objects.create(
+    application = RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,
         site_name="peer",
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.APPROVED.value,
         verified_well_known={
             "fqdn": "peer.example.edu",
@@ -58,11 +56,10 @@ def test_site_entry_defaults_urls_from_fqdn(user) -> None:
 
 @pytest.mark.django_db
 def test_site_entry_requires_site_name(user) -> None:
-    application = RegistryApplication.objects.create(
+    application = RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.APPROVED.value,
     )
     with pytest.raises(ManifestBuildError, match="site id"):
@@ -71,7 +68,7 @@ def test_site_entry_requires_site_name(user) -> None:
 
 @pytest.mark.django_db
 def test_build_manifest_site_list_includes_approved_and_published(user) -> None:
-    RegistryApplication.objects.create(
+    RegistryApplicationFactory(
         fqdn="a.example.edu",
         display_name="A",
         contact=user,
@@ -80,7 +77,7 @@ def test_build_manifest_site_list_includes_approved_and_published(user) -> None:
         status=RegistryApplicationStatus.PUBLISHED.value,
         published_manifest_serial=1,
     )
-    RegistryApplication.objects.create(
+    RegistryApplicationFactory(
         fqdn="b.example.edu",
         display_name="B",
         contact=user,
@@ -95,7 +92,7 @@ def test_build_manifest_site_list_includes_approved_and_published(user) -> None:
 @pytest.mark.django_db
 def test_manifest_min_serial(user) -> None:
     assert manifest_min_serial() == 0
-    RegistryApplication.objects.create(
+    RegistryApplicationFactory(
         fqdn="a.example.edu",
         display_name="A",
         contact=user,

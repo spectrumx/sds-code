@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from sds_gateway.api_methods.federation.registry_application_helpers import (
+    resolve_service_urls,
+)
 from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
 
@@ -15,35 +18,6 @@ _PUBLISHABLE_STATUSES = (
 
 class ManifestBuildError(Exception):
     """Site list cannot be built for sync publish."""
-
-
-def _default_gateway_api_base(fqdn: str) -> str:
-    return f"https://{fqdn.strip().lower()}/api/v1"
-
-
-def _default_sync_service_url(fqdn: str) -> str:
-    return f"https://{fqdn.strip().lower()}/sync"
-
-
-def _resolve_service_urls(application: RegistryApplication) -> tuple[str, str]:
-    gateway = (application.gateway_api_base or "").strip()
-    sync_url = (application.sync_service_url or "").strip()
-    well_known = application.verified_well_known
-    if isinstance(well_known, dict):
-        if not gateway:
-            value = well_known.get("gateway_api_base")
-            if isinstance(value, str) and value.strip():
-                gateway = value.strip()
-        if not sync_url:
-            value = well_known.get("sync_service_url")
-            if isinstance(value, str) and value.strip():
-                sync_url = value.strip()
-    fqdn = application.fqdn.strip()
-    if not gateway:
-        gateway = _default_gateway_api_base(fqdn)
-    if not sync_url:
-        sync_url = _default_sync_service_url(fqdn)
-    return gateway, sync_url
 
 
 def site_entry_from_application(application: RegistryApplication) -> dict[str, Any]:
@@ -61,7 +35,7 @@ def site_entry_from_application(application: RegistryApplication) -> dict[str, A
         msg = f"{site_name}: display name is required."
         raise ManifestBuildError(msg)
 
-    gateway_api_base, sync_service_url = _resolve_service_urls(application)
+    gateway_api_base, sync_service_url = resolve_service_urls(application)
     fingerprints = application.client_cert_fingerprints
     if fingerprints is None:
         fingerprints = []

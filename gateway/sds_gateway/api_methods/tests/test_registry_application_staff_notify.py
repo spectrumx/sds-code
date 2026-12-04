@@ -1,21 +1,22 @@
+"""Staff email when a registry application passes domain verification."""
+
 from __future__ import annotations
 
 from unittest.mock import patch
 
 import pytest
 from django.core import mail
+from django.template.loader import render_to_string
 from django.test import override_settings
+from django.urls import reverse
 
-from sds_gateway.api_methods.federation.registry_application_notify import (
+from sds_gateway.api_methods.federation.registry_application_staff_notify import (
     build_pending_approval_staff_context,
 )
-from sds_gateway.api_methods.federation.registry_application_notify import (
-    build_pending_approval_staff_email,
-)
-from sds_gateway.api_methods.federation.registry_application_notify import (
+from sds_gateway.api_methods.federation.registry_application_staff_notify import (
     notify_registry_pending_approval_staff,
 )
-from sds_gateway.api_methods.federation.registry_application_notify import (
+from sds_gateway.api_methods.federation.registry_application_staff_notify import (
     registry_staff_notify_recipients,
 )
 from sds_gateway.api_methods.federation.registry_application_verify import (
@@ -24,11 +25,8 @@ from sds_gateway.api_methods.federation.registry_application_verify import (
 from sds_gateway.api_methods.federation.registry_application_verify import (
     verify_registry_application,
 )
-from sds_gateway.api_methods.federation.registry_challenge import (
-    hash_registry_challenge_token,
-)
-from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
+from sds_gateway.api_methods.tests.factories import RegistryApplicationFactory
 
 _SYNC_TEST_URL = "http://sync.test:8000"
 
@@ -57,7 +55,7 @@ def test_registry_staff_notify_recipients_falls_back_to_admins(user) -> None:
     STATIC_ROOT="",
 )
 def test_notify_task_sends_email(user) -> None:
-    application = RegistryApplication.objects.create(
+    application = RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,
@@ -65,7 +63,6 @@ def test_notify_task_sends_email(user) -> None:
         proposed_site_name="peer-id",
         gateway_api_base="https://peer.example.edu/api/v1",
         sync_service_url="https://peer.example.edu/sync",
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.PENDING_APPROVAL.value,
     )
     mailed = notify_registry_pending_approval_staff(str(application.pk))
@@ -75,16 +72,18 @@ def test_notify_task_sends_email(user) -> None:
     assert "peer.example.edu" in message.subject
     assert "peer-id" in message.body
     assert user.email in message.body
-    assert "/users/federation/registry/applications/" in message.body
+    assert (
+        reverse("users:registry_application_detail", kwargs={"pk": application.pk})
+        in message.body
+    )
 
 
 @pytest.mark.django_db
 def test_build_pending_approval_staff_email_includes_urls(user) -> None:
-    application = RegistryApplication.objects.create(
+    application = RegistryApplicationFactory(
         fqdn="peer.example.edu",
         display_name="Peer",
         contact=user,
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.PENDING_APPROVAL.value,
         verified_well_known={
             "sync_service_url": "https://peer.example.edu/sync",
@@ -93,17 +92,14 @@ def test_build_pending_approval_staff_email_includes_urls(user) -> None:
     )
     ctx = build_pending_approval_staff_context(application)
     assert ctx["sync_service_url"] == "https://peer.example.edu/sync"
-    _subject, body = build_pending_approval_staff_email(application)
+    body = render_to_string("emails/registry_application_pending_approval.txt", ctx)
     assert "https://peer.example.edu/sync" in body
 
 
 @pytest.mark.django_db
 def test_apply_verification_result_schedules_notify_on_transition(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.PENDING_VERIFICATION.value,
     )
     with patch(
@@ -121,11 +117,8 @@ def test_apply_verification_result_schedules_notify_on_transition(user) -> None:
 
 @pytest.mark.django_db
 def test_apply_verification_result_skips_notify_on_failure(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.PENDING_VERIFICATION.value,
     )
     with patch(
@@ -137,16 +130,33 @@ def test_apply_verification_result_skips_notify_on_failure(user) -> None:
 
 
 @pytest.mark.django_db
+def test_apply_verification_result_skips_notify_when_already_pending(user) -> None:
+    """Re-verifying a pending application must not email staff again."""
+    application = RegistryApplicationFactory(
+        contact=user,
+        status=RegistryApplicationStatus.PENDING_APPROVAL.value,
+    )
+    with patch(
+        "sds_gateway.api_methods.federation.registry_application_verify."
+        "schedule_registry_pending_approval_staff_notify",
+    ) as mock_schedule:
+        apply_verification_result(
+            application,
+            ok=True,
+            message="ok",
+            well_known={"fqdn": "site.example.edu"},
+        )
+    mock_schedule.assert_not_called()
+
+
+@pytest.mark.django_db
 @override_settings(
     FEDERATION_SYNC_INTERNAL_URL=_SYNC_TEST_URL,
     FEDERATION_SYNC_ADMIN_TOKEN="admin-token",
 )
 def test_verify_success_schedules_notify(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.PENDING_VERIFICATION.value,
     )
     with (
@@ -173,11 +183,8 @@ def test_verify_success_schedules_notify(user) -> None:
     FEDERATION_SYNC_ADMIN_TOKEN="admin-token",
 )
 def test_notify_task_skips_when_not_pending_approval(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
-        challenge_token_hash=hash_registry_challenge_token("t"),
         status=RegistryApplicationStatus.APPROVED.value,
     )
     assert notify_registry_pending_approval_staff(str(application.pk)) == 0

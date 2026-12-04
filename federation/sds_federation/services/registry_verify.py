@@ -18,6 +18,7 @@ from loguru import logger
 
 from sds_federation.models import FederationConfig
 from sds_federation.models import env_bool
+from sds_federation.schemas.registry import normalize_fqdn
 from sds_federation.services.well_known import WELL_KNOWN_SDS_FEDERATION_PATH
 
 _DEFAULT_FETCH_TIMEOUT_SECONDS = 30
@@ -44,34 +45,77 @@ class RegistryVerifyFetchError(Exception):
     """Verify fetch failed; message is safe to show applicants."""
 
 
-def _normalized_host(fqdn: str) -> str:
-    return fqdn.strip().lower().rstrip(".")
-
-
 def _local_lab_enabled() -> bool:
     return bool(env_bool("FEDERATION_REGISTRY_LOCAL_LAB"))
 
 
 def _is_self_site_fetch(fqdn: str, config: FederationConfig) -> bool:
-    site_fqdn = _normalized_host(config.site.fqdn)
+    site_fqdn = normalize_fqdn(config.site.fqdn)
     if not site_fqdn:
         return False
-    if _normalized_host(fqdn) != site_fqdn:
+    if normalize_fqdn(fqdn) != site_fqdn:
         return False
     if os.environ.get("FEDERATION_REGISTRY_VERIFY_FETCH_BASE", "").strip():
         return True
     return _local_lab_enabled()
 
 
-def resolve_well_known_fetch_url(fqdn: str, config: FederationConfig) -> str:
-    normalized = _normalized_host(fqdn)
+def lab_verify_fetch_hosts() -> dict[str, str]:
+    """Lab-only map of applicant FQDN -> base URL to fetch its well-known from.
+
+    ``FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS="a.local=http://a-sync:8000,..."``.
+    Honoured only with ``FEDERATION_REGISTRY_LOCAL_LAB`` set, and only for the
+    exact FQDNs listed: lets a single-host lab verify sites on Docker DNS that
+    the public HTTPS path rightly refuses. Malformed entries are ignored.
+    """
+    if not _local_lab_enabled():
+        return {}
+    mapping: dict[str, str] = {}
+    raw = os.environ.get("FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS", "")
+    for item in raw.split(","):
+        entry = item.strip()
+        if not entry:
+            continue
+        host, sep, base = entry.partition("=")
+        host = normalize_fqdn(host)
+        base = base.strip().rstrip("/")
+        parsed = urlparse(base)
+        if (
+            not sep
+            or not _HOSTNAME_RE.fullmatch(host)
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or parsed.username
+        ):
+            logger.warning(
+                "ignoring malformed FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS entry {!r}",
+                entry,
+            )
+            continue
+        mapping[host] = base
+    return mapping
+
+
+def _well_known_target(fqdn: str, config: FederationConfig) -> tuple[str, bool]:
+    """The URL to fetch, and whether it is a public host (pinned HTTPS fetch)."""
     if _is_self_site_fetch(fqdn, config):
         base = (
             os.environ.get("FEDERATION_REGISTRY_VERIFY_FETCH_BASE", "").strip()
             or "http://127.0.0.1:8000"
         )
-        return f"{base.rstrip('/')}{WELL_KNOWN_SDS_FEDERATION_PATH}"
-    return f"https://{normalized}{WELL_KNOWN_SDS_FEDERATION_PATH}"
+        return f"{base.rstrip('/')}{WELL_KNOWN_SDS_FEDERATION_PATH}", False
+    normalized = normalize_fqdn(fqdn)
+    lab_base = lab_verify_fetch_hosts().get(normalized)
+    if lab_base:
+        return f"{lab_base}{WELL_KNOWN_SDS_FEDERATION_PATH}", False
+    return f"https://{normalized}{WELL_KNOWN_SDS_FEDERATION_PATH}", True
+
+
+def resolve_well_known_fetch_url(fqdn: str, config: FederationConfig) -> str:
+    return _well_known_target(fqdn, config)[0]
 
 
 def validate_applicant_hostname_for_verify(fqdn: str) -> None:
@@ -90,7 +134,7 @@ def _require_global(address: str) -> str:
 
 
 def _resolve_global_addresses_for_verify(fqdn: str) -> list[str]:
-    host = _normalized_host(fqdn)
+    host = normalize_fqdn(fqdn)
     if not host or "%" in host or "/" in host or "@" in host or ":" in host:
         raise RegistryVerifyFetchError(_INVALID_APPLICANT_HOSTNAME)
 
@@ -200,9 +244,8 @@ def _fetch_well_known_json_sync(
     config: FederationConfig,
     timeout: int = _DEFAULT_FETCH_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    expected_host = _normalized_host(fqdn)
-    use_pinned = not _is_self_site_fetch(fqdn, config)
-    url = resolve_well_known_fetch_url(fqdn, config)
+    expected_host = normalize_fqdn(fqdn)
+    url, use_pinned = _well_known_target(fqdn, config)
 
     try:
         if use_pinned:
@@ -210,7 +253,7 @@ def _fetch_well_known_json_sync(
             parsed = urlparse(url)
             if (
                 parsed.scheme != "https"
-                or _normalized_host(parsed.hostname or "") != expected_host
+                or normalize_fqdn(parsed.hostname or "") != expected_host
             ):
                 raise RegistryVerifyFetchError(_INVALID_VERIFY_FETCH_URL)
             content = _pinned_https_get(url, expected_host, pinned, timeout)

@@ -18,7 +18,6 @@ from sds_gateway.api_methods.federation.redis_channel import (
 from config.settings.logs import ColoredFormatter
 from config.settings.utils import guess_admin_console_env
 from config.settings.utils import guess_max_web_download_size
-from config.settings.utils import resolve_federation_registry_intake_enabled
 
 __rng = random.SystemRandom()
 
@@ -784,23 +783,20 @@ SDS_FEDERATION_WELL_KNOWN_CONTACT: str = env.str(
 ).strip()
 # Master switch: when False, federation export and Redis events are inactive.
 FEDERATION_ENABLED: bool = env.bool("FEDERATION_ENABLED", default=False)
-# Federation registry mothership; intake only when SDS_SITE_FQDN matches.
-FLAGSHIP_GATEWAY_HOST: str = (
-    env.str("FLAGSHIP_GATEWAY_HOST", default="sds.crc.nd.edu").strip().lower()
+# Mothership-only ops switch; HTTP Host is enforced in RegistryIntakeRequiredMixin.
+FEDERATION_REGISTRY_INTAKE_ENABLED: bool = env.bool(
+    "FEDERATION_REGISTRY_INTAKE_ENABLED",
+    default=False,
 )
-# Env alone cannot enable intake off-flagship (see resolve_federation_registry_intake).
-FEDERATION_REGISTRY_INTAKE_ENABLED: bool = resolve_federation_registry_intake_enabled(
-    site_fqdn=SDS_SITE_FQDN,
-    flagship_gateway_host=FLAGSHIP_GATEWAY_HOST,
-    intake_requested=env.bool("FEDERATION_REGISTRY_INTAKE_ENABLED", default=False),
-)
+# Staff emailed when an application passes domain verification (pending approval).
+# Empty: active staff users, else ADMINS.
 FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS: list[str] = [
     str(item).strip()
     for item in env.list("FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS", default=[])
     if str(item).strip()
 ]
-FEDERATION_REGISTRY_AUTO_PUBLISH_ON_APPROVE: bool = env.bool(
-    "FEDERATION_REGISTRY_AUTO_PUBLISH_ON_APPROVE",
+FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH: bool = env.bool(
+    "FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH",
     default=False,
 )
 _federation_events_channel_override: str = env.str(

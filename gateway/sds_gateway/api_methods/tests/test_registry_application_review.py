@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
-from django.test import override_settings
 
 from sds_gateway.api_methods.federation.registry_application_review import (
     approve_registry_application,
@@ -20,19 +21,56 @@ from sds_gateway.api_methods.federation.registry_application_staff_ops import (
 from sds_gateway.api_methods.federation.registry_challenge import (
     hash_registry_challenge_token,
 )
-from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+from sds_gateway.api_methods.tests.factories import RegistryApplicationFactory
 
 _REVIEW_HASH_A = hash_registry_challenge_token("review-a")
 _REVIEW_HASH_B = hash_registry_challenge_token("review-b")
 _REVIEW_HASH_C = hash_registry_challenge_token("review-c")
 
 
+@pytest.fixture(autouse=True)
+def publish() -> Iterator[MagicMock]:
+    """Approve publishes the registry; stub it as succeeding unless a test says not."""
+    with patch(
+        "sds_gateway.api_methods.federation.registry_application_review."
+        "publish_registry_manifest",
+        return_value=StaffOpResult(
+            ok=True, message="Published registry manifest serial 1."
+        ),
+    ) as mock:
+        yield mock
+
+
+@pytest.mark.django_db
+def test_approve_reports_failed_publish_as_warning(user, publish) -> None:
+    application = RegistryApplicationFactory(
+        fqdn="pubfail.example.edu",
+        display_name="Pub fail",
+        contact=user,
+        proposed_site_name="pubfail",
+        challenge_token_hash=_REVIEW_HASH_A,
+        status=RegistryApplicationStatus.PENDING_APPROVAL.value,
+    )
+
+    publish.return_value = StaffOpResult(ok=False, message="Sync is unavailable.")
+    result = approve_registry_application(application, user)
+
+    assert result.ok
+    assert "failed" not in result.message
+    assert result.warnings[0].startswith(
+        "Registry publish failed: Sync is unavailable."
+    )
+    application.refresh_from_db()
+    assert application.status == RegistryApplicationStatus.APPROVED.value
+
+
 @pytest.mark.django_db
 def test_approve_registry_application_success(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
         proposed_site_name="mysite",
         challenge_token_hash=_REVIEW_HASH_A,
@@ -49,6 +87,7 @@ def test_approve_registry_application_success(user) -> None:
     result = approve_registry_application(application, staff)
 
     assert result.ok
+    assert "Published registry manifest" in result.message
     application.refresh_from_db()
     assert application.status == RegistryApplicationStatus.APPROVED.value
     assert application.site_name == "mysite"
@@ -59,7 +98,7 @@ def test_approve_registry_application_success(user) -> None:
 
 @pytest.mark.django_db
 def test_approve_registry_application_rejects_duplicate_site_name(user) -> None:
-    RegistryApplication.objects.create(
+    RegistryApplicationFactory(
         fqdn="existing.example.edu",
         display_name="Existing",
         contact=user,
@@ -67,7 +106,7 @@ def test_approve_registry_application_rejects_duplicate_site_name(user) -> None:
         challenge_token_hash=_REVIEW_HASH_B,
         status=RegistryApplicationStatus.APPROVED.value,
     )
-    application = RegistryApplication.objects.create(
+    application = RegistryApplicationFactory(
         fqdn="new.example.edu",
         display_name="New",
         contact=user,
@@ -92,9 +131,7 @@ def test_parse_client_cert_fingerprints_comma_separated() -> None:
 
 @pytest.mark.django_db
 def test_approve_stores_ca_and_fingerprints(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
         proposed_site_name="mysite",
         challenge_token_hash=_REVIEW_HASH_A,
@@ -115,34 +152,8 @@ def test_approve_stores_ca_and_fingerprints(user) -> None:
 
 
 @pytest.mark.django_db
-@override_settings(FEDERATION_REGISTRY_AUTO_PUBLISH_ON_APPROVE=True)
-def test_approve_auto_publish_when_enabled(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
-        contact=user,
-        proposed_site_name="mysite",
-        gateway_api_base="https://site.example.edu/api/v1",
-        sync_service_url="https://site.example.edu/sync",
-        challenge_token_hash=_REVIEW_HASH_A,
-        status=RegistryApplicationStatus.PENDING_APPROVAL.value,
-    )
-    user.is_staff = True
-    user.save(update_fields=["is_staff"])
-    with patch(
-        "sds_gateway.api_methods.federation.registry_application_review.publish_registry_manifest",
-        return_value=StaffOpResult(ok=True, message="Published serial 1."),
-    ):
-        result = approve_registry_application(application, user)
-    assert result.ok
-    assert "Published serial 1" in result.message
-
-
-@pytest.mark.django_db
 def test_reject_registry_application(user) -> None:
-    application = RegistryApplication.objects.create(
-        fqdn="site.example.edu",
-        display_name="Site",
+    application = RegistryApplicationFactory(
         contact=user,
         challenge_token_hash=_REVIEW_HASH_A,
         status=RegistryApplicationStatus.PENDING_APPROVAL.value,

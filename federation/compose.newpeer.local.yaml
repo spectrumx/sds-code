@@ -1,0 +1,78 @@
+# Lab-only third site for `just e2e-registry-join` (scripts/bin/e2e-registry-join.sh).
+# Layer on compose.local.yaml:
+#   docker compose -f compose.local.yaml -f compose.newpeer.local.yaml up -d
+# newpeer.local starts with only crc as a static peer and polls crc's signed
+# registry, as a real applicant does after onboarding. Config is generated into
+# .lab/newpeer/ by the e2e script.
+networks:
+  sds-network-local:
+    external: true
+    name: sds-network-local
+  newpeer-internal:
+    driver: bridge
+
+services:
+  # crc verifies newpeer.local over Docker DNS. Both settings are lab-only:
+  # the map is ignored unless FEDERATION_REGISTRY_LOCAL_LAB is true.
+  sds-federation-local-sync:
+    environment:
+      FEDERATION_REGISTRY_LOCAL_LAB: "true"
+      FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS: newpeer.local=http://sds-federation-newpeer-sync:8000
+
+  sds-federation-newpeer-opensearch:
+    image: opensearchproject/opensearch:2
+    container_name: sds-federation-newpeer-opensearch
+    environment:
+      discovery.type: single-node
+      plugins.security.disabled: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+    ports:
+      - "9202:9200"
+    networks: [newpeer-internal]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  sds-federation-newpeer-redis:
+    image: redis:6
+    container_name: sds-federation-newpeer-redis
+    networks: [newpeer-internal]
+
+  sds-federation-newpeer-sync:
+    # Same image as crc's sync; the E2E builds it (skip with --no-build).
+    image: sds-federation-local-sync
+    container_name: sds-federation-newpeer-sync
+    env_file:
+      # FEDERATION_REGISTRY_CHALLENGE_TOKEN, written by set-registry-challenge.sh
+      - path: ./.lab/newpeer/env
+        required: false
+    environment:
+      FEDERATION_CONFIG_PATH: /etc/sds/federation.toml
+      FEDERATION_SYNC_SERVICE_URL: http://sds-federation-newpeer-sync:8000/sync
+      # No gateway of its own: local export bootstrap fails, which is expected.
+      GATEWAY_INTERNAL_BASE_URL: http://127.0.0.1:9/api/v1
+      REDIS_URL: redis://sds-federation-newpeer-redis:6379/0
+      OPENSEARCH_HOST: sds-federation-newpeer-opensearch
+      OPENSEARCH_PORT: "9200"
+      OPENSEARCH_USER: ""
+      OPENSEARCH_PASSWORD: ""
+      OPENSEARCH_USE_SSL: "false"
+      OPENSEARCH_VERIFY_CERTS: "false"
+      FEDERATION_SITE_NAME: newpeer
+    volumes:
+      - ./.lab/newpeer/federation.toml:/etc/sds/federation.toml:ro
+      - ./.lab/newpeer/registry:/etc/sds/registry:ro
+    ports:
+      - "8003:8000"
+    depends_on:
+      sds-federation-newpeer-opensearch:
+        condition: service_healthy
+      sds-federation-newpeer-redis:
+        condition: service_started
+    networks:
+      - sds-network-local
+      - newpeer-internal

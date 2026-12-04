@@ -15,6 +15,7 @@ from sds_federation.models import FederationConfig  # noqa: TC001
 from sds_federation.schemas.registry import REGISTRY_SCHEMA_VERSION
 from sds_federation.schemas.registry import RegistrySite
 from sds_federation.schemas.registry import SiteStatusEnum
+from sds_federation.schemas.registry import normalize_fqdn
 from sds_federation.services.registry_sign import MANIFEST_FILENAME
 from sds_federation.services.registry_sign import SERIAL_FILENAME
 from sds_federation.services.registry_sign import SIGNATURE_FILENAME
@@ -48,10 +49,6 @@ def _flagship_site(config: FederationConfig) -> RegistrySite:
     )
 
 
-def _normalized_fqdn(fqdn: str) -> str:
-    return fqdn.strip().lower().rstrip(".")
-
-
 def _site_to_manifest_entry(site: RegistrySite) -> dict[str, Any]:
     return {
         "name": site.name,
@@ -71,10 +68,10 @@ def build_manifest_sites(
 ) -> list[dict[str, Any]]:
     """Flagship first-class entry plus extras, keyed by FQDN (matches peer merge)."""
     flagship = _flagship_site(config)
-    by_fqdn: dict[str, RegistrySite] = {_normalized_fqdn(flagship.fqdn): flagship}
+    by_fqdn: dict[str, RegistrySite] = {normalize_fqdn(flagship.fqdn): flagship}
     for site in extra_sites:
-        key = _normalized_fqdn(site.fqdn)
-        if key == _normalized_fqdn(flagship.fqdn) or site.name == flagship.name:
+        key = normalize_fqdn(site.fqdn)
+        if key == normalize_fqdn(flagship.fqdn) or site.name == flagship.name:
             continue  # flagship identity cannot be overridden by an extra site
         by_fqdn[key] = site
     names = [site.name for site in by_fqdn.values()]

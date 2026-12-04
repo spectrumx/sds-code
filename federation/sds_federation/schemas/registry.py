@@ -12,6 +12,11 @@ from pydantic import model_validator
 REGISTRY_SCHEMA_VERSION = 1
 
 
+def normalize_fqdn(fqdn: str) -> str:
+    """Compare-ready host name: trimmed, lower-case, no trailing dot."""
+    return fqdn.strip().lower().rstrip(".")
+
+
 class SiteStatusEnum(StrEnum):
     ACTIVE = "active"
     SUSPENDED = "suspended"

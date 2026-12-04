@@ -22,9 +22,11 @@ from sds_federation.services.fed_index import ensure_fed_indices
 from sds_federation.services.local_events import run_federation_subscriber
 from sds_federation.services.peer_http import build_peer_http_client
 from sds_federation.services.peer_registry import PeerRegistry
+from sds_federation.services.site_registry import PeerSyncState
 from sds_federation.services.site_registry import RegistryTrustError
 from sds_federation.services.site_registry import apply_peers
-from sds_federation.services.site_registry import resolve_peers
+from sds_federation.services.site_registry import manifest_lists_site
+from sds_federation.services.site_registry import resolve_registry
 from sds_federation.services.site_registry import run_registry_refresh
 
 API_PREFIX = "/api/v1"
@@ -58,11 +60,12 @@ async def lifespan(app: FastAPI):
     config = load_federation_config()
     http = build_peer_http_client()
     try:
-        peers = await resolve_peers(http, config)
+        peers, manifest = await resolve_registry(http, config)
     except RegistryTrustError as exc:
         logger.error("Federation registry trust failure at startup: {}", exc)
         raise
     await apply_peers(config, peers)
+    peer_sync = PeerSyncState(self_listed=manifest_lists_site(manifest, config))
 
     os_client = build_opensearch_client(
         host=get_setting("OPENSEARCH_HOST", "opensearch"),
@@ -88,10 +91,11 @@ async def lifespan(app: FastAPI):
         target.state.opensearch_client = os_client
         target.state.fed_indexer = fed_indexer
         target.state.peer_registry = peer_registry
+        target.state.peer_sync = peer_sync
 
     if _bootstrap_enabled():
         try:
-            await run_bootstrap(
+            peer_sync.pending |= await run_bootstrap(
                 config,
                 http,
                 fed_indexer,
@@ -118,7 +122,7 @@ async def lifespan(app: FastAPI):
         ),
     )
     registry_task = asyncio.create_task(
-        run_registry_refresh(http, config, fed_indexer, stop),
+        run_registry_refresh(http, config, fed_indexer, stop, peer_sync),
     )
     app.state.subscriber_task = sub_task
     app.state.registry_task = registry_task

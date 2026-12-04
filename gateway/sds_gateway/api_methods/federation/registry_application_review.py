@@ -4,7 +4,6 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from django.conf import settings
 from django.utils import timezone
 
 from sds_gateway.api_methods.federation.registry_application_helpers import (
@@ -31,6 +30,7 @@ _SITE_NAME_RESERVED_STATUSES = (
 class ReviewResult:
     ok: bool
     message: str
+    warnings: tuple[str, ...] = ()
 
 
 def _resolve_site_name(
@@ -131,14 +131,20 @@ def approve_registry_application(
     application.save(update_fields=list(dict.fromkeys(update_fields)))
     message = f"Approved {application.fqdn} as site '{assigned_name}'."
 
-    if getattr(settings, "FEDERATION_REGISTRY_AUTO_PUBLISH_ON_APPROVE", False):
-        publish = publish_registry_manifest()
-        if publish.ok:
-            message = f"{message} {publish.message}"
-        else:
-            message = f"{message} Registry publish failed: {publish.message}"
-
-    return ReviewResult(ok=True, message=message)
+    publish = publish_registry_manifest()
+    if publish.ok:
+        return ReviewResult(
+            ok=True,
+            message=f"{message} {publish.message}",
+            warnings=publish.warnings,
+        )
+    # Approval stands; publishing did not. Surface it as a warning, not as success
+    # text, so staff see it and retry with "Publish registry".
+    failed = (
+        f"Registry publish failed: {publish.message} "
+        'Fix the cause, then click "Publish registry".'
+    )
+    return ReviewResult(ok=True, message=message, warnings=(failed, *publish.warnings))
 
 
 def reject_registry_application(
