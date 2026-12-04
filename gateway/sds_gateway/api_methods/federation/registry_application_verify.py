@@ -14,6 +14,9 @@ from sds_gateway.api_methods.federation.registry_application_helpers import (
 from sds_gateway.api_methods.federation.registry_application_helpers import (
     backfill_urls_from_well_known,
 )
+from sds_gateway.api_methods.federation.registry_application_staff_notify import (
+    schedule_registry_pending_approval_staff_notify,
+)
 from sds_gateway.api_methods.federation.sync_client import FederationSyncClient
 from sds_gateway.api_methods.federation.sync_client import SyncUnavailableError
 from sds_gateway.api_methods.models import RegistryApplication
@@ -27,9 +30,7 @@ _VERIFY_SUCCESS_MESSAGE = (
     "Domain verified. Your application is awaiting admin approval."
 )
 _WELL_KNOWN_NOT_OBJECT_MESSAGE = "Well-known response was not a JSON object."
-_FQDN_MISMATCH_MESSAGE = (
-    "fqdn in well-known JSON does not match this application."
-)
+_FQDN_MISMATCH_MESSAGE = "fqdn in well-known JSON does not match this application."
 
 
 def _normalized_registry_fqdn(fqdn: str) -> str:
@@ -49,6 +50,7 @@ def apply_verification_result(
     message: str,
     well_known: dict[str, Any] | None = None,
 ) -> VerifyResult:
+    previous_status = application.status
     update_fields = [
         "status",
         "last_verification_error",
@@ -70,6 +72,8 @@ def apply_verification_result(
         application.last_verification_error = message[:_MAX_ERROR_LENGTH]
 
     application.save(update_fields=list(dict.fromkeys(update_fields)))
+    if ok and previous_status != RegistryApplicationStatus.PENDING_APPROVAL.value:
+        schedule_registry_pending_approval_staff_notify(application.pk)
     return VerifyResult(ok=ok, message=message)
 
 
@@ -85,7 +89,9 @@ def _validate_sync_payload(
     wk_fqdn = well_known.get("fqdn")
     if not isinstance(wk_fqdn, str) or not wk_fqdn.strip():
         return None, _FQDN_MISMATCH_MESSAGE
-    if _normalized_registry_fqdn(wk_fqdn) != _normalized_registry_fqdn(application.fqdn):
+    if _normalized_registry_fqdn(wk_fqdn) != _normalized_registry_fqdn(
+        application.fqdn
+    ):
         return None, _FQDN_MISMATCH_MESSAGE
     return well_known, None
 

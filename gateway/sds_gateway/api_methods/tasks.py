@@ -23,6 +23,9 @@ from redis import Redis
 from sds_gateway.api_methods.federation.registry_application_applicant_notify import (  # noqa: F401
     notify_registry_application_published,
 )
+from sds_gateway.api_methods.federation.registry_application_staff_notify import (  # noqa: F401
+    notify_registry_pending_approval_staff,
+)
 from sds_gateway.api_methods.models import Capture
 from sds_gateway.api_methods.models import CaptureType
 from sds_gateway.api_methods.models import Dataset

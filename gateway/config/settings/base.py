@@ -788,6 +788,13 @@ FEDERATION_REGISTRY_INTAKE_ENABLED: bool = env.bool(
     "FEDERATION_REGISTRY_INTAKE_ENABLED",
     default=False,
 )
+# Staff emailed when an application passes domain verification (pending approval).
+# Empty: active staff users, else ADMINS.
+FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS: list[str] = [
+    str(item).strip()
+    for item in env.list("FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS", default=[])
+    if str(item).strip()
+]
 FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH: bool = env.bool(
     "FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH",
     default=False,

@@ -337,10 +337,16 @@ async def bootstrap_peer_sync_list(
     indexer: FederatedAssetIndexer,
     *,
     event_at: datetime | None = None,
+    raise_errors: bool = False,
 ) -> int:
-    """Pull peer metadata from peer sync ``/webhook/list-*`` (OpenSearch)."""
+    """Pull peer metadata from peer sync ``/webhook/list-*`` (OpenSearch).
+
+    Every asset type is attempted. With ``raise_errors``, the first HTTP error is
+    re-raised afterwards so callers can retry the peer later.
+    """
     fallback = event_at or datetime.now(UTC)
     indexed = 0
+    first_error: httpx.HTTPError | None = None
     for asset_type in AssetTypeEnum:
         try:
             docs = await fetch_peer_sync_list(http, peer, asset_type)
@@ -351,6 +357,7 @@ async def bootstrap_peer_sync_list(
                 asset_type.value,
                 exc,
             )
+            first_error = first_error or exc
             continue
         indexed += _index_export_docs(
             indexer,
@@ -359,6 +366,8 @@ async def bootstrap_peer_sync_list(
             docs,
             fallback_event_at=fallback,
         )
+    if raise_errors and first_error is not None:
+        raise first_error
     return indexed
 
 
@@ -390,7 +399,9 @@ async def bootstrap_all_peers(
     indexer: FederatedAssetIndexer,
     *,
     event_at: datetime | None = None,
+    failed: set[str] | None = None,
 ) -> int:
+    """Pull every runtime peer's sync list; add unreachable peers to ``failed``."""
     total = 0
     for peer in snapshot_runtime_peers(config):
         logger.info(
@@ -398,12 +409,17 @@ async def bootstrap_all_peers(
             peer.name,
             peer.sync_service_url,
         )
-        total += await bootstrap_peer_sync_list(
-            http,
-            peer,
-            indexer,
-            event_at=event_at,
-        )
+        try:
+            total += await bootstrap_peer_sync_list(
+                http,
+                peer,
+                indexer,
+                event_at=event_at,
+                raise_errors=failed is not None,
+            )
+        except httpx.HTTPError:
+            if failed is not None:
+                failed.add(peer.fqdn)
     return total
 
 
@@ -462,22 +478,52 @@ async def push_site_hello_to_peer(
     return data
 
 
+async def greet_peer(
+    http: httpx.AsyncClient,
+    peer: PeerInfo,
+    config: FederationConfig,
+) -> bool:
+    """Send site-hello; True only when the peer answers ``registered``.
+
+    A peer that has not yet learned about us (registry poll pending) answers 403.
+    """
+    try:
+        result = await push_site_hello_to_peer(http, peer, config)
+    except httpx.HTTPError as exc:
+        logger.error("site-hello to {} failed: {}", peer.name, exc)
+        return False
+    if result.get("status") != "registered":
+        logger.error("site-hello to {} unexpected response: {}", peer.name, result)
+        return False
+    return True
+
+
+async def sync_with_peer(
+    http: httpx.AsyncClient,
+    peer: PeerInfo,
+    indexer: FederatedAssetIndexer,
+    config: FederationConfig,
+) -> bool:
+    """Pull the peer's sync list, then site-hello; True only if both succeed."""
+    pulled = True
+    try:
+        await bootstrap_peer_sync_list(http, peer, indexer, raise_errors=True)
+    except httpx.HTTPError:
+        pulled = False
+    greeted = await greet_peer(http, peer, config)
+    return pulled and greeted
+
+
 async def register_with_peers(
     http: httpx.AsyncClient,
     config: FederationConfig,
-) -> None:
-    for peer in snapshot_runtime_peers(config):
-        try:
-            result = await push_site_hello_to_peer(http, peer, config)
-        except httpx.HTTPError as exc:
-            logger.error("site-hello to {} failed: {}", peer.name, exc)
-            continue
-        if result.get("status") != "registered":
-            logger.error(
-                "site-hello to {} unexpected response: {}",
-                peer.name,
-                result,
-            )
+) -> set[str]:
+    """Site-hello every runtime peer; return FQDNs that did not accept it."""
+    return {
+        peer.fqdn
+        for peer in snapshot_runtime_peers(config)
+        if not await greet_peer(http, peer, config)
+    }
 
 
 async def run_bootstrap(
@@ -486,19 +532,25 @@ async def run_bootstrap(
     indexer: FederatedAssetIndexer,
     *,
     event_at: datetime | None = None,
-) -> None:
+) -> set[str]:
     """Backfill OpenSearch from gateway export lists, then register with peers.
 
     Post-save signals only cover new changes; existing public assets must be
     pulled from ``/federation/export/{datasets,captures}/`` on start.
+
+    Returns FQDNs of peers whose pull or site-hello failed, for the registry
+    refresh loop to retry.
     """
     at = event_at or datetime.now(UTC)
     await ensure_local_export_api_key(http, str(config.gateway_api_base))
     local_count = await bootstrap_local_site(http, config, indexer, event_at=at)
-    peer_count = await bootstrap_all_peers(config, http, indexer, event_at=at)
+    failed: set[str] = set()
+    peer_count = await bootstrap_all_peers(
+        config, http, indexer, event_at=at, failed=failed
+    )
     logger.info(
         "Bootstrap indexed {} local and {} peer export document(s)",
         local_count,
         peer_count,
     )
-    await register_with_peers(http, config)
+    return failed | await register_with_peers(http, config)

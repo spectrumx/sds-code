@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from fastapi import APIRouter
+from fastapi import BackgroundTasks
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
@@ -17,9 +18,11 @@ from sds_federation.schemas.registry import RegistrySite
 from sds_federation.services.registry_challenge import CHALLENGE_MISMATCH_MESSAGE
 from sds_federation.services.registry_challenge import challenge_matches
 from sds_federation.services.registry_publish import publish_manifest
+from sds_federation.services.registry_publish import read_published_manifest_bytes
 from sds_federation.services.registry_sign import RegistrySignError
 from sds_federation.services.registry_verify import RegistryVerifyFetchError
 from sds_federation.services.registry_verify import fetch_well_known_json
+from sds_federation.services.site_registry import apply_published_manifest
 
 
 def require_admin_token(request: Request) -> None:
@@ -104,8 +107,43 @@ async def verify(body: VerifyIn, request: Request) -> VerifyOut:
     return VerifyOut(ok=True, well_known=doc)
 
 
+async def _adopt_published_manifest(request: Request) -> None:
+    """Background: flagship joins the sites it just published (no manual peers)."""
+    state = request.app.state
+    http = getattr(state, "http", None)
+    indexer = getattr(state, "fed_indexer", None)
+    if http is None or indexer is None:
+        logger.warning(
+            "registry publish: no http/indexer on app state; peers unchanged"
+        )
+        return
+    try:
+        payload = await asyncio.to_thread(read_published_manifest_bytes, state.config)
+        if payload is None:
+            return
+        added = await apply_published_manifest(
+            http,
+            state.config,
+            indexer,
+            payload,
+            getattr(state, "peer_sync", None),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("registry publish: applying peers failed: {}", exc)
+        return
+    logger.info(
+        "registry publish: added {} peer(s): {}",
+        len(added),
+        ", ".join(peer.fqdn for peer in added) or "-",
+    )
+
+
 @internal_registry_router.post("/publish", response_model=PublishOut)
-async def publish(body: PublishIn, request: Request) -> PublishOut:
+async def publish(
+    body: PublishIn,
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> PublishOut:
     config = request.app.state.config
     if not config.registry.publish.enabled:
         raise HTTPException(
@@ -126,4 +164,6 @@ async def publish(body: PublishIn, request: Request) -> PublishOut:
         raise HTTPException(
             status_code=500, detail="registry publish failed; see sync logs"
         ) from exc
+    if not body.dry_run:
+        background_tasks.add_task(_adopt_published_manifest, request)
     return PublishOut(**result)

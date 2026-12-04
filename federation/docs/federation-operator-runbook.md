@@ -61,6 +61,7 @@ In `gateway/.envs/<env>/django.env`:
 | `FEDERATION_REGISTRY_INTAKE_ENABLED` | `true` on mothership gateway only; UI is served only for HTTP `Host: sds.crc.nd.edu` or `sds-dev.crc.nd.edu` (QA; hardcoded, not env-spoofable) |
 | `FEDERATION_SYNC_INTERNAL_URL` | e.g. `http://sds-federation-prod-sync:8000` |
 | `FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH` | Optional; warn if applicant `/sync/health` fails at publish; default `false` |
+| `FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS` | Optional, comma-separated; who is emailed when an application reaches `pending_approval`. Unset: active staff users, then `ADMINS` |
 
 `FEDERATION_SYNC_ADMIN_TOKEN` lives in repo-root **`federation-shared.env`** (gateway + sync compose).
 
@@ -145,7 +146,7 @@ curl -sS "https://<fqdn>/.well-known/sds-federation.json" | jq '{fqdn, registry_
 
 ### Verify (UI)
 
-Application detail → **Verify domain**. Success → **`pending_approval`** (no email). Staff **Approve** (see §6).
+Application detail → **Verify domain**. Success → **`pending_approval`** and staff are emailed (`FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS`, else active staff users, else `ADMINS`; needs Celery/mail). Staff **Approve** (see §6).
 
 ---
 
@@ -217,6 +218,7 @@ Doctor profiles: `FEDERATION_DOCTOR_CHECK=preflight_apply`, `registry`, `identit
 | **Publish registry** disabled | Signing key, `[registry.publish]`, doctor `registry` |
 | Peers missing new site | Staff did not publish; wrong `registry.url`; signature/fingerprint |
 | Applicant no email | Celery worker; status must be `published` (not approve alone) |
+| Staff no email on verify | Celery worker; recipients (`FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS` / staff users / `ADMINS`); sent once per transition to `pending_approval` |
 | Pubkey fetch fail | `GET …/sds-registry/sds-registry.pub.pem` on mothership; fingerprint pin |
 
 Sync mesh troubleshooting: [federation/README.md#troubleshooting](../README.md#troubleshooting).
@@ -253,3 +255,4 @@ Use `env.peer.example` → `.env.peer`; not `peer.env`.
 | `FEDERATION_REGISTRY_URL` | Peer `site.env` | Registry poll base URL |
 | `FEDERATION_REGISTRY_PUBLISH_ENABLED` | Flagship `site.env` | Signing on sync |
 | `FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH` | Gateway django.env | Warn on unhealthy peer at publish |
+| `FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS` | Gateway django.env | Staff recipients for pending-approval email |

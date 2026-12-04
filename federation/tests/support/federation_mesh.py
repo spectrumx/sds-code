@@ -106,6 +106,8 @@ class FederationMesh:
     http: httpx.AsyncClient
     gateway_catalog: GatewayExportCatalog
     recorded_webhooks: list[httpx.Request] = field(default_factory=list)
+    # Host -> app routing used by the transport; pop a host to take a site offline.
+    sync_apps_by_host: dict[str, FastAPI] = field(default_factory=dict)
 
     def site(self, name: str) -> SyncSite:
         return self.sites[name]
@@ -206,6 +208,7 @@ def build_federation_mesh(
         http=http,
         gateway_catalog=catalog,
         recorded_webhooks=recorded,
+        sync_apps_by_host=sync_apps,
     )
 
 

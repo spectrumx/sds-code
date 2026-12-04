@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import suppress
+from dataclasses import dataclass
+from dataclasses import field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,8 +17,8 @@ from sds_federation.models import snapshot_runtime_peers
 from sds_federation.schemas.registry import REGISTRY_SCHEMA_VERSION
 from sds_federation.schemas.registry import RegistryManifest
 from sds_federation.schemas.registry import RegistrySite
-from sds_federation.services.bootstrap import bootstrap_peer_sync_list
-from sds_federation.services.bootstrap import push_site_hello_to_peer
+from sds_federation.services.bootstrap import sync_with_peer
+from sds_federation.services.registry_publish import read_published_manifest_bytes
 from sds_federation.services.registry_sign import MANIFEST_FILENAME
 from sds_federation.services.registry_sign import SERIAL_FILENAME
 from sds_federation.services.registry_sign import SIGNATURE_FILENAME
@@ -197,14 +199,67 @@ def merge_peers(
     return list(merged.values())
 
 
-async def resolve_peers(
+def load_own_published_manifest(config: FederationConfig) -> RegistryManifest | None:
+    """Publisher side: the manifest this site last signed, read from local disk.
+
+    Used even when expired: it is still this site's list of approved peers, and
+    consumers enforce expiry on their own copies. Expiry is logged so an operator
+    re-publishes.
+    """
+    if not config.registry.publish.enabled:
+        return None
+    try:
+        payload = read_published_manifest_bytes(config)
+        if payload is None:
+            return None
+        manifest = RegistryManifest.model_validate(json.loads(payload))
+    except (OSError, RegistrySignError, ValueError) as exc:
+        logger.error("own published registry manifest unreadable: {}", exc)
+        return None
+    if manifest.is_expired():
+        logger.warning(
+            "own published registry manifest serial {} expired at {}; re-publish",
+            manifest.serial,
+            manifest.expires_at.isoformat(),
+        )
+    return manifest
+
+
+@dataclass
+class PeerSyncState:
+    """Shared by startup, the refresh loop, and publish: what still needs syncing."""
+
+    # Peer FQDNs whose sync-list pull or site-hello has not yet succeeded.
+    pending: set[str] = field(default_factory=set)
+    # Whether the last trusted manifest listed this site.
+    self_listed: bool = False
+
+
+def manifest_lists_site(
+    manifest: RegistryManifest | None,
+    config: FederationConfig,
+) -> bool:
+    if manifest is None:
+        return False
+    return any(site.fqdn == config.site.fqdn for site in manifest.active_sites())
+
+
+async def resolve_registry(
     http: httpx.AsyncClient,
     config: FederationConfig,
-) -> list[PeerInfo]:
-    """Peer set for this cycle: registry when trusted, static config otherwise."""
+) -> tuple[list[PeerInfo], RegistryManifest | None]:
+    """Peer set for this cycle, plus the manifest it came from (None: static).
+
+    Publisher: its own signed manifest. Consumer: registry when trusted.
+    Otherwise (or when nothing is published yet): static config.
+    """
     policy = config.registry
+    own = load_own_published_manifest(config)
+    if own is not None:
+        logger.info("using own published registry manifest serial {}", own.serial)
+        return merge_peers(config, own), own
     if not policy.url or not policy.public_key_path:
-        return _static_peers(config)
+        return _static_peers(config), None
     try:
         manifest = await fetch_manifest(http, policy)
     except (httpx.HTTPError, RegistryTrustError, ValueError) as exc:
@@ -215,9 +270,18 @@ async def resolve_peers(
                 msg = "no trusted registry manifest and registry.required=true"
                 raise RegistryTrustError(msg) from exc
             logger.warning("continuing with static federation.toml peers only")
-            return _static_peers(config)
+            return _static_peers(config), None
         logger.info("using cached registry manifest serial {}", manifest.serial)
-    return merge_peers(config, manifest)
+    return merge_peers(config, manifest), manifest
+
+
+async def resolve_peers(
+    http: httpx.AsyncClient,
+    config: FederationConfig,
+) -> list[PeerInfo]:
+    """Peer set for this cycle (see :func:`resolve_registry`)."""
+    peers, _manifest = await resolve_registry(http, config)
+    return peers
 
 
 async def apply_peers(
@@ -229,27 +293,97 @@ async def apply_peers(
     return [peer for peer in peers if peer.fqdn not in known]
 
 
+async def connect_peers(
+    http: httpx.AsyncClient,
+    config: FederationConfig,
+    indexer: FederatedAssetIndexer,
+    peers: list[PeerInfo],
+    state: PeerSyncState | None = None,
+) -> None:
+    """Pull each peer's sync list, then announce ourselves; track what failed."""
+    for peer in peers:
+        ok = await sync_with_peer(http, peer, indexer, config)
+        if state is None:
+            continue
+        if ok:
+            state.pending.discard(peer.fqdn)
+        else:
+            logger.info("peer {} not fully synced; will retry on refresh", peer.fqdn)
+            state.pending.add(peer.fqdn)
+
+
+def _log_added(peers: list[PeerInfo]) -> None:
+    for peer in peers:
+        logger.info("registry added peer {} ({})", peer.name, peer.fqdn)
+
+
+async def apply_published_manifest(
+    http: httpx.AsyncClient,
+    config: FederationConfig,
+    indexer: FederatedAssetIndexer,
+    payload: bytes,
+    state: PeerSyncState | None = None,
+) -> list[PeerInfo]:
+    """Publisher side: adopt the manifest this site just signed as its peer set.
+
+    The flagship has no consumer ``[registry]`` (it would poll itself), so without
+    this it never learns about sites it publishes. Signature checks are skipped:
+    the bytes come from our own signing step, not the network.
+    """
+    manifest = RegistryManifest.model_validate(json.loads(payload))
+    new_peers = await apply_peers(config, merge_peers(config, manifest))
+    _log_added(new_peers)
+    await connect_peers(http, config, indexer, new_peers, state)
+    return new_peers
+
+
+async def _refresh_once(
+    http: httpx.AsyncClient,
+    config: FederationConfig,
+    indexer: FederatedAssetIndexer,
+    state: PeerSyncState,
+) -> None:
+    try:
+        peers, manifest = await resolve_registry(http, config)
+    except RegistryTrustError as exc:
+        logger.error("registry refresh rejected: {}", exc)
+        return
+    new_peers = await apply_peers(config, peers)
+    _log_added(new_peers)
+    current = {peer.fqdn for peer in peers}
+    if manifest is not None:
+        listed = manifest_lists_site(manifest, config)
+        if listed and not state.self_listed:
+            logger.info(
+                "this site ({}) is now published in the registry; "
+                "reconnecting to all {} peer(s)",
+                config.site.fqdn,
+                len(peers),
+            )
+            # Startup site-hellos were refused (403) before peers knew us.
+            state.pending |= current
+        state.self_listed = listed
+    state.pending &= current
+    new_fqdns = {peer.fqdn for peer in new_peers}
+    retry = [p for p in peers if p.fqdn in state.pending and p.fqdn not in new_fqdns]
+    await connect_peers(http, config, indexer, [*new_peers, *retry], state)
+
+
 async def run_registry_refresh(
     http: httpx.AsyncClient,
     config: FederationConfig,
     indexer: FederatedAssetIndexer,
     stop: asyncio.Event,
+    state: PeerSyncState | None = None,
 ) -> None:
+    """Every ``refresh_secs``: re-resolve peers, sync new ones, retry failures."""
     policy = config.registry
-    if not policy.url:
+    if not policy.url and not policy.publish.enabled:
         return
+    state = state if state is not None else PeerSyncState()
     while not stop.is_set():
         with suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=policy.refresh_secs)
         if stop.is_set():
             return
-        try:
-            peers = await resolve_peers(http, config)
-        except RegistryTrustError as exc:
-            logger.error("registry refresh rejected: {}", exc)
-            continue
-        for peer in await apply_peers(config, peers):
-            logger.info("registry added peer {} ({})", peer.name, peer.fqdn)
-            await bootstrap_peer_sync_list(http, peer, indexer)
-            with suppress(httpx.HTTPError):
-                await push_site_hello_to_peer(http, peer, config)
+        await _refresh_once(http, config, indexer, state)
