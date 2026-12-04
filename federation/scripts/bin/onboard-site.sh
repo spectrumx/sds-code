@@ -70,16 +70,15 @@ Then: just deploy-local-peer-2-peer
 EOF
 		return 0
 	fi
+	# federation-init continues with the registry steps itself.
+	[[ "${FEDERATION_INIT_RUNNING:-0}" == "1" ]] && return 0
 	cat <<EOF
 
---- Peer operator: add reciprocal [[peers]] and restart sync ---
+--- Next: join the federation registry (no peer edits needed) ---
 
-[[peers]]
-name = "${SDS_SITE_NAME}"
-fqdn = "${SDS_SITE_FQDN}"
-display_name = "${SDS_SITE_DISPLAY_NAME}"
-gateway_api_base = "https://${SDS_SITE_FQDN}/api/v1"
-sync_service_url = "${FEDERATION_SYNC_SERVICE_URL%/}/"
+Apply on the mothership and set the verification token:
+  just federation-init --skip-onboard
+Once approved, peers find ${SDS_SITE_FQDN} through the signed registry.
 
 EOF
 }

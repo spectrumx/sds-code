@@ -17,3 +17,6 @@ scripts/local_e2e/.env
 .env.peer
 .env.local
 peer.env
+
+# Lab-only generated config (just e2e-registry-join)
+.lab/

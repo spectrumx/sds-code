@@ -10,6 +10,7 @@ from django.shortcuts import get_object_or_404
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import urlencode
 from django.views import View
 from django.views.decorators.http import require_POST
 from django.views.generic import DetailView
@@ -133,13 +134,29 @@ def _submit_registry_application(
     return redirect("users:registry_application_detail", pk=application.pk)
 
 
+# Query params ``federation-init`` sends so the apply form opens pre-filled.
+_APPLY_PREFILL_FIELDS = ("fqdn", "display_name", "proposed_site_name")
+_APPLY_PREFILL_MAX_LENGTH = 255
+
+
+def _apply_prefill_from_query(request: HttpRequest) -> dict[str, str]:
+    """Allow-listed, length-capped initial values (unvalidated until POST)."""
+    initial: dict[str, str] = {}
+    for name in _APPLY_PREFILL_FIELDS:
+        value = request.GET.get(name, "").strip()
+        if value:
+            initial[name] = value[:_APPLY_PREFILL_MAX_LENGTH]
+    return initial
+
+
 class RegistryApplicationView(
     RegistryIntakeRequiredMixin, Auth0LoginRequiredMixin, View
 ):
-    """Legacy apply URL: opens the create modal on the list page."""
+    """Apply URL: opens the create modal on the list page, keeping any prefill."""
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        return redirect(f"{reverse('users:registry_application_list')}?new=1")
+        query = urlencode({"new": "1", **_apply_prefill_from_query(request)})
+        return redirect(f"{reverse('users:registry_application_list')}?{query}")
 
     def post(self, request: HttpRequest) -> HttpResponse:
         form = RegistryApplicationForm(request.POST)
@@ -272,7 +289,10 @@ class RegistryApplicationListView(
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         context = super().get_context_data(**kwargs)
-        context["form"] = kwargs.get("form", self.form_class())
+        context["form"] = kwargs.get(
+            "form",
+            self.form_class(initial=_apply_prefill_from_query(self.request)),
+        )
         context["open_apply_modal"] = kwargs.get(
             "open_apply_modal",
             self.request.GET.get("new") == "1",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -11,6 +12,8 @@ from sds_federation.models import FederationConfig
 from sds_federation.models import SiteInfo
 from sds_federation.services.registry_verify import RegistryVerifyFetchError
 from sds_federation.services.registry_verify import fetch_well_known_json
+from sds_federation.services.registry_verify import lab_verify_fetch_hosts
+from sds_federation.services.registry_verify import resolve_well_known_fetch_url
 from sds_federation.services.registry_verify import (
     validate_applicant_hostname_for_verify,
 )
@@ -118,3 +121,90 @@ def test_fetch_error_message_is_generic(mock_getaddrinfo: MagicMock) -> None:
     ):
         asyncio.run(fetch_well_known_json("public.example.edu", config))
     assert mock_getaddrinfo.called
+
+
+_LAB_MAP = "newpeer.local=http://sds-federation-newpeer-sync:8000"
+
+
+@pytest.mark.parametrize("lab", ["", "false"])
+def test_lab_fetch_map_ignored_without_local_lab(
+    monkeypatch: pytest.MonkeyPatch,
+    lab: str,
+) -> None:
+    monkeypatch.setenv("FEDERATION_REGISTRY_LOCAL_LAB", lab)
+    monkeypatch.setenv("FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS", _LAB_MAP)
+    assert lab_verify_fetch_hosts() == {}
+    assert (
+        resolve_well_known_fetch_url("newpeer.local", _mothership_config())
+        == "https://newpeer.local/.well-known/sds-federation.json"
+    )
+    private = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.18.0.5", 443))]
+    with (
+        patch(
+            "sds_federation.services.registry_verify.socket.getaddrinfo",
+            return_value=private,
+        ),
+        pytest.raises(RegistryVerifyFetchError, match="not allowed"),
+    ):
+        asyncio.run(fetch_well_known_json("newpeer.local", _mothership_config()))
+
+
+def test_lab_fetch_map_routes_only_listed_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FEDERATION_REGISTRY_LOCAL_LAB", "true")
+    monkeypatch.setenv("FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS", _LAB_MAP + "/")
+    config = _mothership_config()
+    assert (
+        resolve_well_known_fetch_url("NewPeer.Local.", config)
+        == "http://sds-federation-newpeer-sync:8000/.well-known/sds-federation.json"
+    )
+    assert (
+        resolve_well_known_fetch_url("other.local", config)
+        == "https://other.local/.well-known/sds-federation.json"
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "newpeer.local",
+        "newpeer.local=ftp://x:21",
+        "newpeer.local=http://x:8000/path",
+        "newpeer.local=http://user@x:8000",
+        "bad host=http://x:8000",
+    ],
+)
+def test_lab_fetch_map_drops_malformed_entries(
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+) -> None:
+    monkeypatch.setenv("FEDERATION_REGISTRY_LOCAL_LAB", "1")
+    monkeypatch.setenv("FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS", entry)
+    assert lab_verify_fetch_hosts() == {}
+
+
+def test_lab_fetch_map_fetches_over_plain_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FEDERATION_REGISTRY_LOCAL_LAB", "true")
+    monkeypatch.setenv("FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS", _LAB_MAP)
+    response = MagicMock(content=b'{"fqdn":"newpeer.local"}')
+    with (
+        patch(
+            "sds_federation.services.registry_verify.httpx.get",
+            return_value=response,
+        ) as mock_get,
+        patch(
+            "sds_federation.services.registry_verify._pinned_https_get",
+        ) as mock_pinned_get,
+    ):
+        payload = asyncio.run(
+            fetch_well_known_json("newpeer.local", _mothership_config())
+        )
+    assert payload == {"fqdn": "newpeer.local"}
+    assert mock_get.call_args.args[0] == (
+        "http://sds-federation-newpeer-sync:8000/.well-known/sds-federation.json"
+    )
+    assert mock_get.call_args.kwargs["follow_redirects"] is False
+    mock_pinned_get.assert_not_called()

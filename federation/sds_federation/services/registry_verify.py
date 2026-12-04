@@ -63,6 +63,49 @@ def _is_self_site_fetch(fqdn: str, config: FederationConfig) -> bool:
     return _local_lab_enabled()
 
 
+def lab_verify_fetch_hosts() -> dict[str, str]:
+    """Lab-only map of applicant FQDN -> base URL to fetch its well-known from.
+
+    ``FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS="a.local=http://a-sync:8000,..."``.
+    Honoured only with ``FEDERATION_REGISTRY_LOCAL_LAB`` set, and only for the
+    exact FQDNs listed: lets a single-host lab verify sites on Docker DNS that
+    the public HTTPS path rightly refuses. Malformed entries are ignored.
+    """
+    if not _local_lab_enabled():
+        return {}
+    mapping: dict[str, str] = {}
+    raw = os.environ.get("FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS", "")
+    for item in raw.split(","):
+        entry = item.strip()
+        if not entry:
+            continue
+        host, sep, base = entry.partition("=")
+        host = _normalized_host(host)
+        base = base.strip().rstrip("/")
+        parsed = urlparse(base)
+        if (
+            not sep
+            or not _HOSTNAME_RE.fullmatch(host)
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or parsed.username
+        ):
+            logger.warning(
+                "ignoring malformed FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS entry {!r}",
+                entry,
+            )
+            continue
+        mapping[host] = base
+    return mapping
+
+
+def _lab_fetch_base(fqdn: str) -> str | None:
+    return lab_verify_fetch_hosts().get(_normalized_host(fqdn))
+
+
 def resolve_well_known_fetch_url(fqdn: str, config: FederationConfig) -> str:
     normalized = _normalized_host(fqdn)
     if _is_self_site_fetch(fqdn, config):
@@ -71,6 +114,9 @@ def resolve_well_known_fetch_url(fqdn: str, config: FederationConfig) -> str:
             or "http://127.0.0.1:8000"
         )
         return f"{base.rstrip('/')}{WELL_KNOWN_SDS_FEDERATION_PATH}"
+    lab_base = _lab_fetch_base(fqdn)
+    if lab_base:
+        return f"{lab_base}{WELL_KNOWN_SDS_FEDERATION_PATH}"
     return f"https://{normalized}{WELL_KNOWN_SDS_FEDERATION_PATH}"
 
 
@@ -201,7 +247,7 @@ def _fetch_well_known_json_sync(
     timeout: int = _DEFAULT_FETCH_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     expected_host = _normalized_host(fqdn)
-    use_pinned = not _is_self_site_fetch(fqdn, config)
+    use_pinned = not _is_self_site_fetch(fqdn, config) and not _lab_fetch_base(fqdn)
     url = resolve_well_known_fetch_url(fqdn, config)
 
     try:

@@ -4,9 +4,11 @@ set -euo pipefail
 
 usage() {
 	cat <<'EOF'
-Usage: set-registry-challenge.sh --token TOKEN (--env-file PATH | --peer | --site-env)
+Usage: set-registry-challenge.sh [--token TOKEN] (--env-file PATH | --peer | --site-env)
 
 Writes or updates FEDERATION_REGISTRY_CHALLENGE_TOKEN=... in the target env file.
+Without --token, reads FEDERATION_REGISTRY_CHALLENGE_TOKEN from the environment
+(keeps the token out of shell history and process listings).
 Does not recreate containers; prints the compose command to run next.
 
 Examples:
@@ -19,7 +21,9 @@ EOF
 
 # shellcheck source=../lib/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/common.sh"
-TOKEN=""
+# shellcheck source=../lib/registry_join.sh
+source "${FEDERATION_ROOT}/scripts/lib/registry_join.sh"
+TOKEN="${FEDERATION_REGISTRY_CHALLENGE_TOKEN:-}"
 ENV_FILE=""
 
 while [[ $# -gt 0 ]]; do
@@ -53,7 +57,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "${TOKEN}" ]]; then
-	echo "ERROR: --token is required" >&2
+	echo "ERROR: --token or FEDERATION_REGISTRY_CHALLENGE_TOKEN is required" >&2
+	exit 1
+fi
+
+if ! valid_registry_challenge_token "${TOKEN}"; then
+	echo "ERROR: verification token has unexpected characters or length; copy it again from the application page" >&2
 	exit 1
 fi
 

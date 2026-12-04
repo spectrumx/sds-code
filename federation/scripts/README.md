@@ -10,8 +10,10 @@
 Examples:
 
 ```bash
+just federation-init                 # join end to end (onboard, apply, token, preflight)
+just federation-init --wait-only     # wait until the site is published
 just federation-onboard
 just federation-preflight-apply
-./scripts/bin/federation-join-registry.sh --token "$TOKEN" --site-env
+./scripts/bin/federation-join-registry.sh --site-env        # prompts for token (hidden)
 ./scripts/bin/federation-join-registry.sh --preflight --site-env
 ```

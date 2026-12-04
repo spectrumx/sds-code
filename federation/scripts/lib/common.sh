@@ -14,9 +14,14 @@ require_file() {
 	[[ -f "$1" ]] || die "missing $1"
 }
 
+# Prompt for VAR unless already set. FEDERATION_NONINTERACTIVE=1 takes the default.
 ask() {
 	local __var=$1 __prompt=$2 __default=${3:-} __reply
 	if [[ -n "${!__var:-}" ]]; then
+		return 0
+	fi
+	if [[ "${FEDERATION_NONINTERACTIVE:-0}" == "1" ]]; then
+		printf -v "${__var}" '%s' "${__default}"
 		return 0
 	fi
 	read -rp "$(printf '%s%s: ' "${__prompt}" "${__default:+ [${__default}]}")" __reply

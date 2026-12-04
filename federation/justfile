@@ -92,6 +92,11 @@ simulate-redis +args='':
 verify-federation-live +args='':
     uv run python scripts/verify_federation_live.py {{ args }}
 
+# Join the federation end to end: onboard, apply (browser), token, preflight [--wait]
+[group('setup')]
+federation-init +args='':
+    ./scripts/bin/federation-init.sh {{ args }}
+
 # Production / site onboarding wizard (see docs/onboarding-automation-plan.md)
 [group('setup')]
 federation-onboard +args='':
@@ -131,6 +136,11 @@ deploy-local-peer-2-peer:
 [group('dev')]
 seed-peer +args='':
     uv run python scripts/seed_peer_opensearch.py --opensearch-url http://localhost:9201 --site-name peer.local {{ args }}
+
+# Lab E2E: registry apply -> verify -> approve/publish -> newpeer joins (no browser)
+[group('dev')]
+e2e-registry-join +args='':
+    ./scripts/bin/e2e-registry-join.sh {{ args }}
 
 # Tear down local + peer compose stacks together
 [group('dev')]

@@ -495,6 +495,7 @@ async def greet_peer(
     if result.get("status") != "registered":
         logger.error("site-hello to {} unexpected response: {}", peer.name, result)
         return False
+    logger.info("site-hello to {} ({}) accepted", peer.name, peer.fqdn)
     return True
 
 

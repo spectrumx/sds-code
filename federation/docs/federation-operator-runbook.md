@@ -113,24 +113,41 @@ Onboard/render sets consumer `[registry]` when not flagship publish (`site.examp
 
 ## 5. Registry join (applicant)
 
-### Apply
+### One command (recommended)
+
+```bash
+cd federation
+just federation-init            # onboard + apply + token + preflight
+just federation-init --wait     # ...then block until approval is published
+```
+
+1. Onboards this site and starts sync (same as `just federation-onboard`; skip with `--skip-onboard`).
+2. Opens the mothership apply page with **FQDN**, **display name** and **site id** pre-filled (`--no-browser` prints the URL instead). Submit; copy the one-time **verification token**.
+3. Prompts for the token (input hidden), writes it to `site.env`, recreates sync, runs the registry preflight.
+4. Click **Verify domain** on the application page → staff emailed → **Approve** publishes the site.
+5. No `[[peers]]` edits: this site and every peer pick each other up from the signed registry on their next refresh.
+
+Wait later with `just federation-init --wait-only`. Unattended: `FEDERATION_NONINTERACTIVE=1` plus `FEDERATION_REGISTRY_CHALLENGE_TOKEN=<token>` (prompts take their defaults).
+
+### Apply (manual)
 
 1. Mothership gateway → `/users/federation/registry/` → **New application**
 2. **FQDN** must match applicant `SDS_SITE_FQDN` / well-known `fqdn` (doctor enforces alignment)
 3. Copy the **verification token** (shown once)
 
-### Challenge + preflight
+### Challenge + preflight (manual)
 
 ```bash
 cd federation
-just federation-join-registry --token "$TOKEN" --site-env
-# recreate sync per printed command
-just federation-join-registry --preflight --site-env
+just federation-join-registry --site-env              # prompts for token; recreates sync; preflight
+just federation-join-registry --preflight --site-env  # re-run preflight only
 ```
+
+`--no-recreate` (or `--peer` / `--env-file`) only writes the token and prints the recreate command.
 
 Local lab: add `127.0.0.1 <fqdn>` to `/etc/hosts`, or run preflight with `FEDERATION_DOCTOR_SKIP_DNS=1` (challenge check still needs sync up and well-known on `:8001` or in-container).
 
-Lower-level: `./scripts/bin/set-registry-challenge.sh --token "$TOKEN" --site-env`
+Lower-level: `FEDERATION_REGISTRY_CHALLENGE_TOKEN=... ./scripts/bin/set-registry-challenge.sh --site-env` (`--token` also works but lands in shell history)
 
 | Deployment | Env file | Recreate |
 |------------|----------|----------|
@@ -199,7 +216,9 @@ Other members pick up the site on **`registry.refresh_secs`** when they have a c
 |--------|---------|
 | `just federation-onboard` | Site wizard |
 | `just federation-preflight-apply` | Pre-apply gate (Traefik, public URLs, registry consumer) |
+| `just federation-init` | Join end to end: onboard, apply, token, preflight (`--wait`, `--wait-only`, `--skip-onboard`) |
 | `just federation-join-registry` | Challenge token + post-recreate preflight |
+| `just e2e-registry-join` | Lab E2E: apply → verify → approve → newpeer joins (`--keep`, `--no-build`) |
 | `just federation-doctor` | Identity, token, registry, optional checks |
 | `just federation-fetch-registry-pubkey` | Pull `sds-registry.pub.pem` from mothership |
 | `just federation-render-config` | Templates → `site.env`, `federation.toml`, Traefik |
@@ -231,6 +250,15 @@ Sync mesh troubleshooting: [federation/README.md#troubleshooting](../README.md#t
 
 **Registry lab:** Use HTTP `Host: sds.localhost` with Django `DEBUG` for local intake UI. Same join flow; optional `FEDERATION_REGISTRY_LOCAL_LAB` on sync for verify fetch.
 
+**Registry join E2E (no browser):** `just e2e-registry-join` starts a third site, `newpeer.local` (sync on **:8003**, `compose.newpeer.local.yaml`). That site knows only crc and polls crc's signed registry. The recipe then drives the join through the gateway's own functions:
+
+1. Application and token
+2. `set-registry-challenge.sh`
+3. Verify, then the MailHog staff email (a warning only if it's missing)
+4. Approve, which auto-publishes
+
+It passes when crc adds `newpeer.local` and both site-hellos are accepted. On exit it deletes the application, republishes, and stops newpeer; `--keep` leaves them in place. To let crc verify the lab peer over Docker DNS, crc's sync gets `FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS=newpeer.local=http://sds-federation-newpeer-sync:8000`, which is ignored unless `FEDERATION_REGISTRY_LOCAL_LAB` is true. Needs the gateway stack up, a staff user, `[registry.publish]` in `federation.toml` and `secrets/registry/sign.pem`.
+
 **Two-server peer (sync-only remote host):**
 
 1. Remote: Traefik TLS for peer FQDN → `compose.peer.remote.yaml` + `federation.peer.toml` + `.env.peer`
@@ -253,6 +281,7 @@ Use `env.peer.example` → `.env.peer`; not `peer.env`.
 |---------|--------|---------|
 | `FEDERATION_REGISTRY_CHALLENGE_TOKEN` | Applicant sync env only | Well-known challenge |
 | `FEDERATION_REGISTRY_URL` | Peer `site.env` | Registry poll base URL |
+| `FEDERATION_REGISTRY_VERIFY_FETCH_HOSTS` | Flagship sync env, lab only | `fqdn=http://host:port,...` verify fetch map; needs `FEDERATION_REGISTRY_LOCAL_LAB` |
 | `FEDERATION_REGISTRY_PUBLISH_ENABLED` | Flagship `site.env` | Signing on sync |
 | `FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH` | Gateway django.env | Warn on unhealthy peer at publish |
 | `FEDERATION_REGISTRY_STAFF_NOTIFY_EMAILS` | Gateway django.env | Staff recipients for pending-approval email |
