@@ -4,6 +4,7 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
+from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
 from django.contrib.messages import get_messages
 from django.test import override_settings
 from django.urls import reverse
@@ -13,6 +14,8 @@ from sds_gateway.api_methods.federation.registry_challenge import (
 )
 from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
+
+_FLAGSHIP_HTTP = {"HTTP_HOST": FEDERATION_FLAGSHIP_GATEWAY_FQDN}
 
 
 @pytest.mark.django_db
@@ -46,7 +49,7 @@ def test_applicant_verify_domain(client, user) -> None:
                 "sync_service_url": "https://site.example.edu/sync",
             },
         }
-        response = client.post(url)
+        response = client.post(url, **_FLAGSHIP_HTTP)
     assert response.status_code == HTTPStatus.FOUND
     application.refresh_from_db()
     assert application.status == RegistryApplicationStatus.PENDING_APPROVAL.value

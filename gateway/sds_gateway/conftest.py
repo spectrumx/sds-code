@@ -13,15 +13,30 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.local")
 django.setup()
 
 # now we can import the models and settings
+from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
+from config.settings.utils import FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN
 from django.conf import settings
 
 from sds_gateway.users.models import User
 from sds_gateway.users.tests.factories import UserFactory
 
+# Registry intake tests send mothership / peer HTTP Host headers.
+_TEST_EXTRA_ALLOWED_HOSTS = (
+    FEDERATION_FLAGSHIP_GATEWAY_FQDN,
+    FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN,
+    "sds.localhost",
+    ".example.edu",
+)
+
 
 @pytest.fixture(autouse=True)
 def _media_storage(settings, tmpdir) -> None:
     settings.MEDIA_ROOT = tmpdir.strpath
+
+
+@pytest.fixture(autouse=True)
+def _federation_test_allowed_hosts(settings) -> None:
+    settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, *_TEST_EXTRA_ALLOWED_HOSTS]
 
 
 @pytest.fixture

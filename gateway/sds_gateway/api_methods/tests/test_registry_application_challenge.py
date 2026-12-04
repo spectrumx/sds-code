@@ -3,6 +3,7 @@ from __future__ import annotations
 from http import HTTPStatus
 
 import pytest
+from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
 from django.urls import reverse
 from django.utils import timezone
 
@@ -19,6 +20,8 @@ from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
 from sds_gateway.api_methods.models import fqdn_has_open_registry_application
 from sds_gateway.users.forms import RegistryApplicationForm
+
+_FLAGSHIP_HTTP = {"HTTP_HOST": FEDERATION_FLAGSHIP_GATEWAY_FQDN}
 
 _TEST_CHALLENGE_HASH = hash_registry_challenge_token("test-challenge")
 
@@ -77,8 +80,6 @@ def test_reissue_rotates_challenge(user) -> None:
 @pytest.mark.django_db
 def test_applicant_can_reissue_via_post(client, user, settings) -> None:
     settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
-    settings.SDS_SITE_FQDN = "sds.crc.nd.edu"
-    settings.FLAGSHIP_GATEWAY_HOST = "sds.crc.nd.edu"
     application = RegistryApplication.objects.create(
         fqdn="site.example.edu",
         display_name="Site",
@@ -91,7 +92,7 @@ def test_applicant_can_reissue_via_post(client, user, settings) -> None:
         "users:registry_application_reissue_challenge",
         kwargs={"pk": application.pk},
     )
-    response = client.post(url)
+    response = client.post(url, **_FLAGSHIP_HTTP)
     assert response.status_code == HTTPStatus.FOUND
     application.refresh_from_db()
     assert application.challenge_token_hash != _TEST_CHALLENGE_HASH

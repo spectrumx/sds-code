@@ -1,37 +1,41 @@
-from config.settings.utils import is_flagship_gateway_deployment
-from config.settings.utils import resolve_federation_registry_intake_enabled
+from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
+from config.settings.utils import FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN
+from config.settings.utils import federation_registry_intake_active
+from config.settings.utils import is_flagship_gateway_http_host
+from config.settings.utils import normalize_gateway_http_host
 
 
-def test_intake_disabled_when_not_requested() -> None:
-    assert not resolve_federation_registry_intake_enabled(
-        site_fqdn="sds.crc.nd.edu",
-        flagship_gateway_host="sds.crc.nd.edu",
-        intake_requested=False,
+def test_normalize_gateway_http_host_strips_port() -> None:
+    assert (
+        normalize_gateway_http_host("SDS.CRC.ND.EDU:443")
+        == FEDERATION_FLAGSHIP_GATEWAY_FQDN
     )
 
 
-def test_intake_disabled_when_site_fqdn_not_flagship() -> None:
-    assert not resolve_federation_registry_intake_enabled(
-        site_fqdn="peer.example.edu",
-        flagship_gateway_host="sds.crc.nd.edu",
-        intake_requested=True,
+def test_flagship_http_host_only_on_mothership_name() -> None:
+    assert is_flagship_gateway_http_host(FEDERATION_FLAGSHIP_GATEWAY_FQDN)
+    assert is_flagship_gateway_http_host(FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN)
+    assert not is_flagship_gateway_http_host("peer.example.edu")
+    assert is_flagship_gateway_http_host(
+        "sds.localhost",
+        allow_lab_hosts=True,
     )
 
 
-def test_intake_enabled_only_on_flagship_host() -> None:
-    assert resolve_federation_registry_intake_enabled(
-        site_fqdn="sds.crc.nd.edu",
-        flagship_gateway_host="sds.crc.nd.edu",
-        intake_requested=True,
+def test_registry_intake_active_requires_flagship_host() -> None:
+    assert federation_registry_intake_active(
+        intake_enabled=True,
+        http_host=FEDERATION_FLAGSHIP_GATEWAY_FQDN,
     )
-
-
-def test_is_flagship_gateway_deployment() -> None:
-    assert is_flagship_gateway_deployment(
-        site_fqdn="sds.crc.nd.edu",
-        flagship_gateway_host="sds.crc.nd.edu",
+    assert federation_registry_intake_active(
+        intake_enabled=True,
+        http_host=FEDERATION_FLAGSHIP_QA_GATEWAY_FQDN,
     )
-    assert not is_flagship_gateway_deployment(
-        site_fqdn="peer.example.edu",
-        flagship_gateway_host="sds.crc.nd.edu",
+    assert not federation_registry_intake_active(
+        intake_enabled=True,
+        http_host="peer.example.edu",
+    )
+    assert not federation_registry_intake_active(
+        intake_enabled=False,
+        http_host=FEDERATION_FLAGSHIP_GATEWAY_FQDN,
     )

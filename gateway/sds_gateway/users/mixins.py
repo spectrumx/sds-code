@@ -1,5 +1,6 @@
 from typing import Any
 
+from config.settings.utils import federation_registry_intake_active
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import AccessMixin
@@ -56,7 +57,13 @@ class RegistryIntakeRequiredMixin(AccessMixin):
     """404 unless this host is the federation registry mothership (flagship intake)."""
 
     def dispatch(self, request, *args, **kwargs):
-        if not getattr(settings, "FEDERATION_REGISTRY_INTAKE_ENABLED", False):
+        if not federation_registry_intake_active(
+            intake_enabled=getattr(
+                settings, "FEDERATION_REGISTRY_INTAKE_ENABLED", False
+            ),
+            http_host=request.get_host(),
+            allow_lab_hosts=settings.DEBUG,
+        ):
             raise Http404
         return super().dispatch(request, *args, **kwargs)
 

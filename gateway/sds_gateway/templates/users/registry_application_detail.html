@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% load i18n %}
+{% load i18n static %}
 
 {% block title %}
     {% translate "Registry Application" %} — {{ application.fqdn }}
@@ -190,7 +190,17 @@
                         <p>
                             {% translate "This token is shown only once. On your applicant federation sync host, set environment variable FEDERATION_REGISTRY_CHALLENGE_TOKEN to this value, recreate the sync container, then click Verify domain." %}
                         </p>
-                        <code class="user-select-all d-block p-2 bg-light border rounded">{{ challenge_token_once }}</code>
+                        <div class="d-flex gap-2 align-items-stretch">
+                            <code id="registry-challenge-token"
+                                  class="user-select-all d-block p-2 bg-light border rounded flex-grow-1 mb-0">{{ challenge_token_once }}</code>
+                            <button type="button"
+                                    class="btn btn-outline-primary registry-challenge-copy-btn flex-shrink-0"
+                                    data-clipboard-target="#registry-challenge-token"
+                                    title="{% translate 'Copy to clipboard' %}"
+                                    aria-label="{% translate 'Copy verification token' %}">
+                                <i class="bi bi-clipboard"></i> {% translate "Copy" %}
+                            </button>
+                        </div>
                         <p class="text-muted mt-3 mb-0">
                             {% translate "Well-known URL" %}:
                             <a href="{{ well_known_url }}" target="_blank" rel="noopener">{{ well_known_url }}</a>
@@ -209,17 +219,10 @@
 {% block inline_javascript %}
     {{ block.super }}
     {% if challenge_token_once %}
+        <script src="{% static 'js/users/RegistryApplicationManager.js' %}"></script>
         <script>
             document.addEventListener("DOMContentLoaded", function() {
-                const modalEl = document.getElementById("registryChallengeTokenModal");
-                if (!modalEl || !window.bootstrap) {
-                    return;
-                }
-                const modal = new bootstrap.Modal(modalEl, {
-                    backdrop: "static",
-                    keyboard: false,
-                });
-                modal.show();
+                window.RegistryApplicationManager.initChallengeTokenModal();
             });
         </script>
     {% endif %}

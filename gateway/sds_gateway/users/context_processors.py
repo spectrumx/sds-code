@@ -1,3 +1,4 @@
+from config.settings.utils import federation_registry_intake_active
 from django.conf import settings
 
 
@@ -12,9 +13,13 @@ def allauth_settings(request):
         "SOCIALACCOUNT_ONLY": getattr(settings, "SOCIALACCOUNT_ONLY", False),
         "SOCIALACCOUNT_ENABLED": "allauth.socialaccount" in settings.INSTALLED_APPS,
         "FEDERATION_ENABLED": getattr(settings, "FEDERATION_ENABLED", False),
-        "FEDERATION_REGISTRY_INTAKE_ENABLED": getattr(
-            settings,
-            "FEDERATION_REGISTRY_INTAKE_ENABLED",
-            False,
+        "FEDERATION_REGISTRY_INTAKE_ENABLED": federation_registry_intake_active(
+            intake_enabled=getattr(
+                settings,
+                "FEDERATION_REGISTRY_INTAKE_ENABLED",
+                False,
+            ),
+            http_host=request.get_host(),
+            allow_lab_hosts=settings.DEBUG,
         ),
     }

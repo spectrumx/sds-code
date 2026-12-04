@@ -57,8 +57,8 @@ In `gateway/.envs/<env>/django.env`:
 
 | Variable | Notes |
 |----------|--------|
-| `SDS_SITE_FQDN` | Must equal `FLAGSHIP_GATEWAY_HOST` (e.g. `sds.crc.nd.edu`) |
-| `FEDERATION_REGISTRY_INTAKE_ENABLED` | `true` on flagship only |
+| `SDS_SITE_FQDN` | `sds.crc.nd.edu` on the mothership (peer sites use their own FQDN) |
+| `FEDERATION_REGISTRY_INTAKE_ENABLED` | `true` on mothership gateway only; UI is served only for HTTP `Host: sds.crc.nd.edu` or `sds-dev.crc.nd.edu` (QA; hardcoded, not env-spoofable) |
 | `FEDERATION_SYNC_INTERNAL_URL` | e.g. `http://sds-federation-prod-sync:8000` |
 | `FEDERATION_REGISTRY_PREFLIGHT_PUBLISH_HEALTH` | Optional; warn if applicant `/sync/health` fails at publish; default `false` |
 
@@ -127,6 +127,8 @@ just federation-join-registry --token "$TOKEN" --site-env
 just federation-join-registry --preflight --site-env
 ```
 
+Local lab: add `127.0.0.1 <fqdn>` to `/etc/hosts`, or run preflight with `FEDERATION_DOCTOR_SKIP_DNS=1` (challenge check still needs sync up and well-known on `:8001` or in-container).
+
 Lower-level: `./scripts/bin/set-registry-challenge.sh --token "$TOKEN" --site-env`
 
 | Deployment | Env file | Recreate |
@@ -143,15 +145,7 @@ curl -sS "https://<fqdn>/.well-known/sds-federation.json" | jq '{fqdn, registry_
 
 ### Verify (UI)
 
-Application detail → **Verify domain**. Success → **`pending_approval`** (no email). Staff approve and publish separately.
-
-### After publish
-
-Applicant receives email when status becomes **`published`**. Sync polls the registry; confirm peers in logs or:
-
-```bash
-curl -sS "https://sds.crc.nd.edu/.well-known/sds-registry/sites.json" | jq '.sites[].fqdn'
-```
+Application detail → **Verify domain**. Success → **`pending_approval`** (no email). Staff **Approve** (see §6).
 
 ---
 
@@ -162,11 +156,37 @@ Requires `is_staff` on flagship gateway. List: `/users/federation/registry/`.
 | Status | Action |
 |--------|--------|
 | `pending_approval` | **Approve** (site id) or **Reject** |
-| `approved` (+ existing `published`) | **Publish registry** on the list page (re-publish / catch-up without a new approval) |
+| `approved` (publish failed) or re-sign manifest | **Publish registry** on the list page |
 
-Each **Approve** automatically publishes the signed manifest (all approved + published sites), marks newly approved rows `published`, and emails those applicants.
+Each **Approve** automatically publishes the signed manifest (all approved + published sites), marks newly approved rows **`published`**, and emails those applicants (when Celery/mail is configured).
 
-Break-glass: `sds-federation-registry publish` on flagship sync; reconcile DB manually.
+Leave **CA cert file** and **client cert fingerprints** blank unless a peer uses a private CA for HTTPS (see §7 troubleshooting). Break-glass: `sds-federation-registry publish` on flagship sync; reconcile DB manually.
+
+### After approve — checklist
+
+Use this right after staff **Approve** (or after a successful list **Publish registry**).
+
+1. **Gateway UI** — Application detail shows **`published`** and a manifest serial. Flash text should include publish success, or **`Registry publish failed:`** (application may stay **`approved`**).
+2. **Flagship sync manifest** — site appears in signed JSON:
+
+   Production:
+
+   ```bash
+   curl -sS "https://<mothership-fqdn>/.well-known/sds-registry/sites.json" | jq '.sites[] | {name, fqdn}'
+   ```
+
+   Local lab (host port **8001**, no Traefik):
+
+   ```bash
+   curl -sS http://localhost:8001/.well-known/sds-registry/sites.json | jq '.sites[] | {name, fqdn}'
+   ```
+
+3. **Applicant email** — One message when status becomes **`published`**; skip in local lab if Celery is not running.
+4. **Single-host lab** — Registry intake E2E is done when step 2 lists the site. Consumer **`[registry]`** polling is optional until you test mesh bootstrap from the manifest.
+5. **Peer mesh (optional, separate)** — Static `[[peers]]` / `just deploy-local-peer-2-peer` (§8) is not required for registry approve/publish to succeed.
+6. **If publish failed on approve** — Fix sync (`[registry.publish]`, `sign.pem`, `FEDERATION_SYNC_INTERNAL_URL`, `FEDERATION_SYNC_ADMIN_TOKEN` in `federation-shared.env`), then **Publish registry** on the list page.
+
+Other members pick up the site on **`registry.refresh_secs`** when they have a consumer **`[registry]`** block (§4).
 
 ---
 
@@ -207,7 +227,7 @@ Sync mesh troubleshooting: [federation/README.md#troubleshooting](../README.md#t
 
 **Single machine:** `just deploy-local-peer-2-peer`, `just seed-peer` — [scripts/local_e2e/README.md](../scripts/local_e2e/README.md).
 
-**Registry lab:** Align `SDS_SITE_FQDN` with `FLAGSHIP_GATEWAY_HOST` (`sds.localhost`). Same join flow; optional `FEDERATION_REGISTRY_LOCAL_LAB` on sync for verify fetch.
+**Registry lab:** Use HTTP `Host: sds.localhost` with Django `DEBUG` for local intake UI. Same join flow; optional `FEDERATION_REGISTRY_LOCAL_LAB` on sync for verify fetch.
 
 **Two-server peer (sync-only remote host):**
 

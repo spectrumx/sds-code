@@ -4,6 +4,7 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
+from config.settings.utils import FEDERATION_FLAGSHIP_GATEWAY_FQDN
 from django.urls import reverse
 
 from sds_gateway.api_methods.federation.registry_application_staff_ops import (
@@ -18,11 +19,11 @@ from sds_gateway.api_methods.federation.registry_challenge import (
 from sds_gateway.api_methods.models import RegistryApplication
 from sds_gateway.api_methods.models import RegistryApplicationStatus
 
+_FLAGSHIP_HTTP = {"HTTP_HOST": FEDERATION_FLAGSHIP_GATEWAY_FQDN}
+
 
 @pytest.mark.django_db
 def test_staff_publish_registry_post(client, user, settings) -> None:
-    settings.SDS_SITE_FQDN = "sds.crc.nd.edu"
-    settings.FLAGSHIP_GATEWAY_HOST = "sds.crc.nd.edu"
     settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
     staff = user.__class__.objects.create_user(
         email="staff@example.com",
@@ -61,7 +62,7 @@ def test_staff_publish_registry_post(client, user, settings) -> None:
             ),
         ),
     ):
-        response = client.post(url)
+        response = client.post(url, **_FLAGSHIP_HTTP)
 
     assert response.status_code == HTTPStatus.FOUND
     assert response.url == reverse("users:registry_application_list")
@@ -69,10 +70,8 @@ def test_staff_publish_registry_post(client, user, settings) -> None:
 
 @pytest.mark.django_db
 def test_non_staff_cannot_publish(client, user, settings) -> None:
-    settings.SDS_SITE_FQDN = "sds.crc.nd.edu"
-    settings.FLAGSHIP_GATEWAY_HOST = "sds.crc.nd.edu"
     settings.FEDERATION_REGISTRY_INTAKE_ENABLED = True
     client.force_login(user)
     url = reverse("users:registry_application_publish_manifest")
-    response = client.post(url)
+    response = client.post(url, **_FLAGSHIP_HTTP)
     assert response.status_code == HTTPStatus.FORBIDDEN
